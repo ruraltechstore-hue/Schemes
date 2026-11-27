@@ -72,13 +72,20 @@ export default function UserSchemeDetail() {
 
   const tabParam = searchParams.get("tab");
   const sortParam = searchParams.get("sort");
+  const fromParam = searchParams.get("from");
+  const pageParam = searchParams.get("page");
+  const pageSizeParam = searchParams.get("pageSize");
   const backQueryParams = new URLSearchParams();
   if (tabParam) backQueryParams.set("tab", tabParam);
   if (sortParam && sortParam !== "highest") backQueryParams.set("sort", sortParam);
+  if (pageParam && pageParam !== "1") backQueryParams.set("page", pageParam);
+  if (pageSizeParam && pageSizeParam !== "10") backQueryParams.set("pageSize", pageSizeParam);
   const backQueryString = backQueryParams.toString();
-  const backToResultsUrl = backQueryString
-    ? `/agent/users/${userId}?${backQueryString}#scheme-eligibility-results`
-    : `/agent/users/${userId}`;
+  const backToResultsUrl = fromParam === "eligible"
+    ? `/eligible${backQueryString ? `?${backQueryString}` : ""}`
+    : (backQueryString
+      ? `/agent/users/${userId}?${backQueryString}#scheme-eligibility-results`
+      : `/agent/users/${userId}`);
 
   const { data: currentUser } = useUser();
   const { data: managedUser, isLoading: userLoading } = useManagedUser(userId);

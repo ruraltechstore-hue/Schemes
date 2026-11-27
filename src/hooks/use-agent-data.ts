@@ -314,7 +314,7 @@ export function useAllSubAdmins() {
           console.warn("Error fetching all sub-admins:", res.error);
           return [];
         }
-        return res?.data || [];
+        return (res?.data || []).filter((s: any) => !s.is_deleted);
       } catch (err) {
         console.warn("Failed to fetch sub-admins:", err);
         return [];
@@ -331,7 +331,7 @@ export function useActiveSubAdmins() {
         if (typeof supabase?.from !== "function") return [];
         const fromRes = supabase.from("sub_admin_profiles");
         if (typeof fromRes?.select !== "function") return [];
-        const query = fromRes.select("id, full_name, email, organization_name, designation, avatar_url, is_active");
+        const query = fromRes.select("id, full_name, email, organization_name, designation, avatar_url, is_active, is_deleted");
         const filtered = typeof (query as any)?.eq === "function" ? (query as any).eq("is_active", true) : query;
         const res = typeof (filtered as any)?.order === "function"
           ? await (filtered as any).order("organization_name", { ascending: true })
@@ -341,7 +341,7 @@ export function useActiveSubAdmins() {
           console.warn("Error fetching active sub-admins:", res.error);
           return [];
         }
-        return res?.data || [];
+        return (res?.data || []).filter((s: any) => s.is_active && !s.is_deleted);
       } catch (err) {
         console.warn("Failed to fetch active sub-admins:", err);
         return [];

@@ -68,7 +68,7 @@ function Login() {
       if (error && error.message.toLowerCase().includes("email not confirmed")) {
         try {
           if (typeof supabase?.rpc === "function") {
-            const { data: wasSubAdmin } = await supabase.rpc("confirm_sub_admin_email", {
+            const { data: wasSubAdmin } = await supabase.rpc("confirm_sub_admin_email" as any, {
               _email: normalizedEmail,
             });
 
@@ -164,9 +164,9 @@ function Login() {
             .eq("id", data.user.id)
             .maybeSingle();
 
-          if (subAdminProfile && subAdminProfile.is_active === false) {
+          if (subAdminProfile && (subAdminProfile.is_active === false || (subAdminProfile as any).is_deleted === true)) {
             await supabase.auth.signOut();
-            toast.error("Your Sub-Admin account has been deactivated. Please contact the Main Administrator.");
+            toast.error("Your Sub-Admin account has been deactivated or deleted. Please contact the Main Administrator.");
             return;
           }
 
@@ -186,6 +186,16 @@ function Login() {
           .maybeSingle();
 
         if (agentData) {
+          if (agentData.status === "deleted" || agentData.is_active === false) {
+            await supabase.auth.signOut();
+            toast.error("Your agent account has been deleted. Please contact your organization administrator.");
+            return;
+          }
+          if (!agentData.sub_admin_id) {
+            toast.info("Your agent account is currently unassigned. Please contact administrator for partner organization assignment.");
+            nav("/dashboard");
+            return;
+          }
           if (agentData.status === "unverified" || agentData.email_verified === false) {
             toast.error("Please complete email verification to activate your agent account.");
             nav("/register");

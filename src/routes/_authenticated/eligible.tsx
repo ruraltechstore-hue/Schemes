@@ -41,6 +41,7 @@ import {
 } from "@/hooks/use-app-data";
 import { matchScheme, type MatchResult, type MatchStatus } from "@/lib/matching";
 import { SchemeSummaryCard } from "@/components/SchemeSummaryCard";
+import { SchemePagination } from "@/components/SchemePagination";
 
 interface UserMatchSummary {
   user: any;
@@ -77,6 +78,8 @@ export default function CheckSchemeEligibility() {
   const [schemeSearch, setSchemeSearch] = useState("");
   const [expandedUserIds, setExpandedUserIds] = useState<Set<string>>(new Set());
   const [sortOrder, setSortOrder] = useState<"highest" | "lowest">("highest");
+  const [userPages, setUserPages] = useState<Record<string, number>>({});
+  const [pageSize, setPageSize] = useState<number>(10);
 
   // Handle URL query parameters (e.g. ?userId=..., ?userIds=..., ?target=all)
   useEffect(() => {
@@ -489,7 +492,10 @@ export default function CheckSchemeEligibility() {
                 <button
                   key={st}
                   type="button"
-                  onClick={() => setStatusFilter(st)}
+                  onClick={() => {
+                    setStatusFilter(st);
+                    setUserPages({});
+                  }}
                   className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
                     statusFilter === st
                       ? "bg-primary text-primary-foreground font-semibold"
@@ -513,13 +519,22 @@ export default function CheckSchemeEligibility() {
                 <Input
                   placeholder="Filter scheme name..."
                   value={schemeSearch}
-                  onChange={(e) => setSchemeSearch(e.target.value)}
+                  onChange={(e) => {
+                    setSchemeSearch(e.target.value);
+                    setUserPages({});
+                  }}
                   className="h-8 pl-8 text-xs"
                 />
               </div>
 
               {summaries.length > 1 && (
-                <Select value={userFilter} onValueChange={setUserFilter}>
+                <Select
+                  value={userFilter}
+                  onValueChange={(val) => {
+                    setUserFilter(val);
+                    setUserPages({});
+                  }}
+                >
                   <SelectTrigger className="h-8 text-xs w-44">
                     <SelectValue placeholder="All Beneficiaries" />
                   </SelectTrigger>
@@ -543,7 +558,10 @@ export default function CheckSchemeEligibility() {
                 </Label>
                 <Select
                   value={sortOrder}
-                  onValueChange={(val: "highest" | "lowest") => setSortOrder(val)}
+                  onValueChange={(val: "highest" | "lowest") => {
+                    setSortOrder(val);
+                    setUserPages({});
+                  }}
                   aria-label="Sort by Eligibility Match"
                 >
                   <SelectTrigger
@@ -676,18 +694,54 @@ export default function CheckSchemeEligibility() {
                           No schemes match the current status / search filter for this beneficiary.
                         </p>
                       ) : (
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                          {sortedMatches.map((m) => (
-                            <SchemeSummaryCard
-                              key={m.scheme.id}
-                              matchResult={m}
-                              userId={user.id}
-                              activeTab={statusFilter !== "all" ? statusFilter : undefined}
-                              from="eligible"
-                              sort={sortOrder}
-                            />
-                          ))}
-                        </div>
+                        <>
+                          {(() => {
+                            const userCurrentPage = userPages[user.id] || 1;
+                            const startIndex = (userCurrentPage - 1) * pageSize;
+                            const paginatedMatches = sortedMatches.slice(startIndex, startIndex + pageSize);
+
+                            return (
+                              <>
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                  {paginatedMatches.map((m) => (
+                                    <SchemeSummaryCard
+                                      key={m.scheme.id}
+                                      matchResult={m}
+                                      userId={user.id}
+                                      activeTab={statusFilter !== "all" ? statusFilter : undefined}
+                                      from="eligible"
+                                      sort={sortOrder}
+                                      page={userCurrentPage}
+                                      pageSize={pageSize}
+                                    />
+                                  ))}
+                                </div>
+
+                                <SchemePagination
+                                  currentPage={userCurrentPage}
+                                  totalItems={sortedMatches.length}
+                                  pageSize={pageSize}
+                                  onPageChange={(newPage) => {
+                                    setUserPages((prev) => ({ ...prev, [user.id]: newPage }));
+                                  }}
+                                  onPageSizeChange={(newSize) => {
+                                    setPageSize(newSize);
+                                    setUserPages({});
+                                  }}
+                                  itemName={
+                                    statusFilter === "eligible"
+                                      ? "eligible schemes"
+                                      : statusFilter === "needs_verification"
+                                      ? "schemes needing info"
+                                      : statusFilter === "ineligible"
+                                      ? "disqualified schemes"
+                                      : "schemes"
+                                  }
+                                />
+                              </>
+                            );
+                          })()}
+                        </>
                       )}
                     </div>
                   )}

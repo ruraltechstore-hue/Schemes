@@ -76,7 +76,7 @@ export function AdminAgentManagement({ defaultTab = "pending" }: { defaultTab?: 
   const [reassignBusy, setReassignBusy] = useState(false);
 
   // Quick lookup map for Sub-Admins
-  const subAdminMap = useMemo(() => new Map(subAdmins.map((s) => [s.id, s])), [subAdmins]);
+  const subAdminMap = useMemo(() => new Map<string, any>(subAdmins.map((s: any) => [s.id, s])), [subAdmins]);
 
   // Approval Dialog State
   const [isApproveOpen, setIsApproveOpen] = useState(false);
@@ -103,6 +103,8 @@ export function AdminAgentManagement({ defaultTab = "pending" }: { defaultTab?: 
   const approvedAgents = agents.filter((a) => a.status === "approved");
   const rejectedAgents = agents.filter((a) => a.status === "rejected");
   const suspendedAgents = agents.filter((a) => a.status === "suspended");
+  const deletedAgents = agents.filter((a) => a.status === "deleted");
+  const unassignedAgents = agents.filter((a) => !a.sub_admin_id && a.status !== "deleted");
 
   const filterAgents = (list: typeof agents) => {
     let res = list;
@@ -413,6 +415,8 @@ export function AdminAgentManagement({ defaultTab = "pending" }: { defaultTab?: 
         return <Badge variant="destructive">Rejected</Badge>;
       case "suspended":
         return <Badge className="bg-orange-100 text-orange-900 hover:bg-orange-100 border-orange-300">Suspended</Badge>;
+      case "deleted":
+        return <Badge variant="outline" className="bg-red-50 text-red-700 border-red-200">Deleted</Badge>;
       default:
         return <Badge variant="outline">{status}</Badge>;
     }
@@ -441,7 +445,7 @@ export function AdminAgentManagement({ defaultTab = "pending" }: { defaultTab?: 
               <SelectContent>
                 <SelectItem value="all">All Sub-Admins / Orgs</SelectItem>
                 <SelectItem value="unassigned">Unassigned Agents</SelectItem>
-                {subAdmins.map((s) => (
+                {subAdmins.map((s: any) => (
                   <SelectItem key={s.id} value={s.id}>
                     {s.organization_name} ({s.full_name})
                   </SelectItem>
@@ -457,9 +461,34 @@ export function AdminAgentManagement({ defaultTab = "pending" }: { defaultTab?: 
         </Button>
       </div>
 
+      {/* Unassigned Agents Attention Banner */}
+      {unassignedAgents.length > 0 && (
+        <div className="rounded-xl border border-blue-200 bg-blue-50/90 p-4 text-blue-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-start gap-3">
+            <Building2 className="h-5 w-5 text-blue-600 shrink-0 mt-0.5" />
+            <div>
+              <h4 className="font-semibold text-sm text-blue-900">
+                {unassignedAgents.length} Unassigned Agent{unassignedAgents.length === 1 ? "" : "s"}
+              </h4>
+              <p className="text-xs text-blue-800/90 mt-0.5">
+                These agents are not currently linked to any active Sub-Admin partner organization and cannot access the dashboard until assigned.
+              </p>
+            </div>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            className="border-blue-300 bg-white text-blue-700 hover:bg-blue-100 shrink-0 text-xs font-semibold gap-1.5"
+            onClick={() => setActiveTab("unassigned")}
+          >
+            Manage Unassigned Agents ({unassignedAgents.length})
+          </Button>
+        </div>
+      )}
+
       {/* Tabs for Agent Categories */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
-        <TabsList className="grid grid-cols-4 w-full max-w-2xl">
+        <TabsList className="grid grid-cols-6 w-full max-w-4xl">
           <TabsTrigger value="pending" className="flex items-center gap-2">
             <span>Pending</span>
             {pendingAgents.length > 0 && (
@@ -472,6 +501,14 @@ export function AdminAgentManagement({ defaultTab = "pending" }: { defaultTab?: 
             <span>Approved</span>
             <span className="text-xs text-muted-foreground">({approvedAgents.length})</span>
           </TabsTrigger>
+          <TabsTrigger value="unassigned" className="flex items-center gap-2">
+            <span>Unassigned</span>
+            {unassignedAgents.length > 0 && (
+              <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-blue-600 px-1.5 text-[11px] font-bold text-white">
+                {unassignedAgents.length}
+              </span>
+            )}
+          </TabsTrigger>
           <TabsTrigger value="rejected" className="flex items-center gap-2">
             <span>Rejected</span>
             <span className="text-xs text-muted-foreground">({rejectedAgents.length})</span>
@@ -479,6 +516,10 @@ export function AdminAgentManagement({ defaultTab = "pending" }: { defaultTab?: 
           <TabsTrigger value="suspended" className="flex items-center gap-2">
             <span>Suspended</span>
             <span className="text-xs text-muted-foreground">({suspendedAgents.length})</span>
+          </TabsTrigger>
+          <TabsTrigger value="deleted" className="flex items-center gap-2">
+            <span>Deleted</span>
+            <span className="text-xs text-muted-foreground">({deletedAgents.length})</span>
           </TabsTrigger>
         </TabsList>
 
@@ -513,6 +554,29 @@ export function AdminAgentManagement({ defaultTab = "pending" }: { defaultTab?: 
           />
         </TabsContent>
 
+        {/* Tab: Unassigned Agents */}
+        <TabsContent value="unassigned" className="mt-4">
+          <div className="mb-3.5 p-3 rounded-lg bg-blue-50/70 border border-blue-200 text-xs text-blue-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <span className="font-semibold text-blue-900">Unassigned Agents Directory:</span>{" "}
+              These agents are currently unassigned (e.g. their previous Sub-Admin was directly deleted). Click <b>Assign Sub-Admin</b> to link them to an active partner organization and grant dashboard access.
+            </div>
+            <Badge variant="outline" className="border-blue-300 bg-white text-blue-800 text-xs shrink-0">
+              {unassignedAgents.length} Unassigned
+            </Badge>
+          </div>
+          <AgentTable
+            agents={filterAgents(unassignedAgents)}
+            status="unassigned"
+            isLoading={isLoading}
+            onView={openViewModal}
+            onReassign={openReassignDialog}
+            subAdminMap={subAdminMap}
+            busyId={busyId}
+            getStatusBadge={getStatusBadge}
+          />
+        </TabsContent>
+
         {/* Tab 3: Rejected Agents */}
         <TabsContent value="rejected" className="mt-4">
           <AgentTable
@@ -536,6 +600,20 @@ export function AdminAgentManagement({ defaultTab = "pending" }: { defaultTab?: 
             isLoading={isLoading}
             onView={openViewModal}
             onReactivate={openReactivateDialog}
+            onReassign={openReassignDialog}
+            subAdminMap={subAdminMap}
+            busyId={busyId}
+            getStatusBadge={getStatusBadge}
+          />
+        </TabsContent>
+
+        {/* Tab 5: Deleted Agents (Full visibility for Main Admin) */}
+        <TabsContent value="deleted" className="mt-4">
+          <AgentTable
+            agents={filterAgents(deletedAgents)}
+            status="deleted"
+            isLoading={isLoading}
+            onView={openViewModal}
             onReassign={openReassignDialog}
             subAdminMap={subAdminMap}
             busyId={busyId}
@@ -866,7 +944,7 @@ export function AdminAgentManagement({ defaultTab = "pending" }: { defaultTab?: 
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="unassigned">-- Unassign (No Sub-Admin) --</SelectItem>
-                  {activeSubAdmins.map((s) => (
+                  {activeSubAdmins.map((s: any) => (
                     <SelectItem key={s.id} value={s.id}>
                       {s.organization_name} — {s.full_name} ({s.designation || "Sub-Admin"})
                     </SelectItem>
@@ -1015,14 +1093,18 @@ function AgentTable({
 
                       {onReassign && (
                         <Button
-                          variant="ghost"
+                          variant={!agent.sub_admin_id ? "outline" : "ghost"}
                           size="sm"
-                          className="h-8 px-2 text-primary hover:bg-primary/10 gap-1"
+                          className={`h-8 px-2 gap-1 ${
+                            !agent.sub_admin_id
+                              ? "text-blue-700 border-blue-300 bg-blue-50 hover:bg-blue-100 font-medium"
+                              : "text-primary hover:bg-primary/10"
+                          }`}
                           onClick={() => onReassign(agent)}
-                          title="Reassign to another Sub-Admin"
+                          title={!agent.sub_admin_id ? "Assign to Sub-Admin" : "Reassign to another Sub-Admin"}
                         >
                           <ArrowRightLeft className="h-3.5 w-3.5" />
-                          Reassign
+                          {!agent.sub_admin_id ? "Assign Sub-Admin" : "Reassign"}
                         </Button>
                       )}
 

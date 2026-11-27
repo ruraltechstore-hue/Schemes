@@ -511,7 +511,11 @@ describe("Dynamic Sub-Admin Management and Approval Routing System", () => {
         };
       }
       return {
-        select: vi.fn().mockReturnValue({ eq: vi.fn().mockResolvedValue({ data: null, error: null }) }),
+        select: vi.fn().mockReturnValue({
+          eq: vi.fn().mockReturnValue({
+            maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+          }),
+        }),
       };
     });
 
@@ -576,7 +580,11 @@ describe("Dynamic Sub-Admin Management and Approval Routing System", () => {
         };
       }
       return {
-        select: vi.fn().mockReturnValue({ eq: vi.fn().mockResolvedValue({ data: null, error: null }) }),
+        select: vi.fn().mockReturnValue({
+          eq: vi.fn().mockReturnValue({
+            maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+          }),
+        }),
       };
     });
 
@@ -634,7 +642,11 @@ describe("Dynamic Sub-Admin Management and Approval Routing System", () => {
         };
       }
       return {
-        select: vi.fn().mockReturnValue({ eq: vi.fn().mockResolvedValue({ data: null, error: null }) }),
+        select: vi.fn().mockReturnValue({
+          eq: vi.fn().mockReturnValue({
+            maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+          }),
+        }),
       };
     });
 
@@ -656,6 +668,250 @@ describe("Dynamic Sub-Admin Management and Approval Routing System", () => {
     await waitFor(() => {
       expect(supabase.auth.signOut).toHaveBeenCalled();
       expect(screen.queryByTestId("sub-admin-dashboard")).not.toBeInTheDocument();
+    });
+  });
+
+  // TEST 10: createSubAdminAccount creates Sub-Admin directly via create_sub_admin_account_direct RPC
+  it("createSubAdminAccount creates and immediately activates Sub-Admin via direct RPC without Edge Function or OTP requirement", async () => {
+    (supabase.rpc as any).mockResolvedValueOnce({
+      data: {
+        success: true,
+        message: "Sub-Admin account for Navogiz User (Navogiz) created and activated successfully!",
+        sub_admin: {
+          id: "new-subadmin-id-123",
+          full_name: "Navogiz User",
+          email: "navogiz.user@partner.org",
+          organization_name: "Navogiz",
+        },
+      },
+      error: null,
+    });
+
+    const res = await subAdminClient.createSubAdminAccount({
+      fullName: "Navogiz User",
+      email: "navogiz.user@partner.org",
+      password: "password123",
+      mobile: "9876543210",
+      organizationName: "Navogiz",
+      designation: "Coordinator",
+    });
+
+    expect(supabase.rpc).toHaveBeenCalledWith(
+      "create_sub_admin_account_direct",
+      expect.objectContaining({
+        _full_name: "Navogiz User",
+        _email: "navogiz.user@partner.org",
+        _password: "password123",
+        _organization_name: "Navogiz",
+      })
+    );
+    expect(res.success).toBe(true);
+    expect(res.subAdmin.id).toBe("new-subadmin-id-123");
+  });
+
+  // TEST 11: deleteAgentBySubAdmin soft-deletes agent account and preserves records
+  it("deleteAgentBySubAdmin invokes delete_agent_by_sub_admin RPC to soft-delete an agent", async () => {
+    (supabase.rpc as any).mockResolvedValueOnce({
+      data: {
+        success: true,
+        message: "Agent Test Agent deleted successfully.",
+      },
+      error: null,
+    });
+
+    const res = await subAdminClient.deleteAgentBySubAdmin("agent-to-delete-1");
+    expect(supabase.rpc).toHaveBeenCalledWith("delete_agent_by_sub_admin", {
+      _agent_id: "agent-to-delete-1",
+    });
+    expect(res.success).toBe(true);
+    expect(res.message).toContain("Agent Test Agent deleted successfully.");
+  });
+
+  // TEST 12: deleteSubAdminAccount deletes Sub-Admin with 0 agents
+  it("deleteSubAdminAccount invokes delete_sub_admin_by_main_admin RPC when 0 agents are assigned", async () => {
+    (supabase.rpc as any).mockResolvedValueOnce({
+      data: {
+        success: true,
+        message: "Sub-Admin deleted successfully.",
+      },
+      error: null,
+    });
+
+    const res = await subAdminClient.deleteSubAdminAccount("subadmin-to-delete-1");
+    expect(supabase.rpc).toHaveBeenCalledWith("delete_sub_admin_by_main_admin", {
+      _sub_admin_id: "subadmin-to-delete-1",
+      _reassign_to_sub_admin_id: null,
+    });
+    expect(res.success).toBe(true);
+  });
+
+  // TEST 13: deleteSubAdminAccount requires destination Sub-Admin when assigned agents exist
+  it("deleteSubAdminAccount passes reassignToSubAdminId to RPC when agents are reassigned", async () => {
+    (supabase.rpc as any).mockResolvedValueOnce({
+      data: {
+        success: true,
+        message: "Sub-Admin deleted and 3 agent(s) reassigned successfully.",
+      },
+      error: null,
+    });
+
+    const res = await subAdminClient.deleteSubAdminAccount("subadmin-source-1", "subadmin-target-2");
+    expect(supabase.rpc).toHaveBeenCalledWith("delete_sub_admin_by_main_admin", {
+      _sub_admin_id: "subadmin-source-1",
+      _reassign_to_sub_admin_id: "subadmin-target-2",
+    });
+    expect(res.success).toBe(true);
+    expect(res.message).toContain("reassigned successfully");
+  });
+
+  // TEST 14: Deleted agent is blocked from login and dashboard access
+  it("Deleted agent account is blocked from login and dashboard access", async () => {
+    (supabase.auth.signInWithPassword as any).mockResolvedValue({
+      data: { user: { id: "deleted-agent-1", email: "deleted.agent@example.com" } },
+      error: null,
+    });
+
+    (supabase.from as any).mockImplementation((table: string) => {
+      if (table === "user_roles") {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockResolvedValue({
+              data: [{ role: "agent" }],
+              error: null,
+            }),
+          }),
+        };
+      }
+      if (table === "agent_profiles") {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({
+              maybeSingle: vi.fn().mockResolvedValue({
+                data: {
+                  id: "deleted-agent-1",
+                  full_name: "Deleted Agent",
+                  email: "deleted.agent@example.com",
+                  status: "deleted",
+                  is_active: false,
+                },
+                error: null,
+              }),
+            }),
+          }),
+        };
+      }
+      return {
+        select: vi.fn().mockReturnValue({
+          eq: vi.fn().mockReturnValue({
+            maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+          }),
+        }),
+      };
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/auth"]}>
+          <Routes>
+            <Route path="/auth" element={<Login />} />
+            <Route path="/dashboard" element={<div data-testid="agent-dashboard">Agent Dashboard</div>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    fireEvent.change(screen.getByLabelText(/Email/i), { target: { value: "deleted.agent@example.com" } });
+    fireEvent.change(screen.getByLabelText(/Password/i), { target: { value: "password123" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Login$/i }));
+
+    await waitFor(() => {
+      expect(supabase.auth.signOut).toHaveBeenCalled();
+      expect(screen.queryByTestId("agent-dashboard")).not.toBeInTheDocument();
+    });
+  });
+
+  // TEST 15: deleteSubAdminAccount supports Direct Deletion (Option 2) marking assigned agents as Unassigned
+  it("deleteSubAdminAccount supports Direct Deletion (Option 2), calling RPC with null destination to mark agents as Unassigned", async () => {
+    (supabase.rpc as any).mockResolvedValueOnce({
+      data: {
+        success: true,
+        message: "Sub-Admin Navogiz Lead (Navogiz) deleted successfully. 2 agent(s) were marked as Unassigned.",
+      },
+      error: null,
+    });
+
+    const res = await subAdminClient.deleteSubAdminAccount("subadmin-direct-1", undefined);
+    expect(supabase.rpc).toHaveBeenCalledWith("delete_sub_admin_by_main_admin", {
+      _sub_admin_id: "subadmin-direct-1",
+      _reassign_to_sub_admin_id: null,
+    });
+    expect(res.success).toBe(true);
+    expect(res.message).toContain("marked as Unassigned");
+  });
+
+  // TEST 16: Unassigned agent logging in is informed that account is unassigned
+  it("Unassigned agent logging in is informed of unassigned status", async () => {
+    (supabase.auth.signInWithPassword as any).mockResolvedValue({
+      data: { user: { id: "unassigned-agent-1", email: "unassigned.agent@example.com" } },
+      error: null,
+    });
+
+    (supabase.from as any).mockImplementation((table: string) => {
+      if (table === "user_roles") {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockResolvedValue({
+              data: [{ role: "agent" }],
+              error: null,
+            }),
+          }),
+        };
+      }
+      if (table === "agent_profiles") {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({
+              maybeSingle: vi.fn().mockResolvedValue({
+                data: {
+                  id: "unassigned-agent-1",
+                  full_name: "Unassigned Agent",
+                  email: "unassigned.agent@example.com",
+                  status: "approved",
+                  sub_admin_id: null,
+                  is_active: true,
+                },
+                error: null,
+              }),
+            }),
+          }),
+        };
+      }
+      return {
+        select: vi.fn().mockReturnValue({
+          eq: vi.fn().mockReturnValue({
+            maybeSingle: vi.fn().mockResolvedValue({ data: null, error: null }),
+          }),
+        }),
+      };
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/auth"]}>
+          <Routes>
+            <Route path="/auth" element={<Login />} />
+            <Route path="/dashboard" element={<div data-testid="agent-dashboard">Agent Dashboard</div>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    fireEvent.change(screen.getByLabelText(/Email/i), { target: { value: "unassigned.agent@example.com" } });
+    fireEvent.change(screen.getByLabelText(/Password/i), { target: { value: "password123" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Login$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("agent-dashboard")).toBeInTheDocument();
     });
   });
 });

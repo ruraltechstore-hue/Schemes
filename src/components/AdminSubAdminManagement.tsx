@@ -21,6 +21,8 @@ import {
   AlertCircle,
   Briefcase,
   Copy,
+  Trash2,
+  ArrowRightLeft,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { SUBADMIN_MIGRATION_SQL } from "@/lib/subadmin-migration-sql";
@@ -48,6 +50,13 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   useAllSubAdmins,
   useAllAgentProfiles,
 } from "@/hooks/use-agent-data";
@@ -56,6 +65,7 @@ import {
   editSubAdminDetails,
   resetSubAdminPassword,
   toggleSubAdminActive,
+  deleteSubAdminAccount,
 } from "@/lib/subadmin-client";
 
 export function AdminSubAdminManagement({
@@ -155,11 +165,18 @@ export function AdminSubAdminManagement({
   const [viewAgentsTarget, setViewAgentsTarget] = useState<any | null>(null);
   const [isViewAgentsOpen, setIsViewAgentsOpen] = useState(false);
 
-  // Count assigned agents per sub-admin
+  // Delete Sub-Admin Modal
+  const [isDeleteSubAdminOpen, setIsDeleteSubAdminOpen] = useState(false);
+  const [deleteTargetSubAdmin, setDeleteTargetSubAdmin] = useState<any | null>(null);
+  const [deleteMode, setDeleteMode] = useState<"reassign" | "direct">("reassign");
+  const [reassignDestinationId, setReassignDestinationId] = useState<string>("");
+  const [deleteSubAdminBusy, setDeleteSubAdminBusy] = useState(false);
+
+  // Count assigned agents per sub-admin (excluding deleted agents)
   const agentsCountMap = useMemo(() => {
     const map = new Map<string, number>();
     allAgents.forEach((agent) => {
-      if (agent.sub_admin_id) {
+      if (agent.sub_admin_id && agent.status !== "deleted") {
         map.set(agent.sub_admin_id, (map.get(agent.sub_admin_id) || 0) + 1);
       }
     });
@@ -168,7 +185,7 @@ export function AdminSubAdminManagement({
 
   // Filtered sub-admins
   const filteredSubAdmins = useMemo(() => {
-    return subAdmins.filter((s) => {
+    return subAdmins.filter((s: any) => {
       if (statusFilter === "active" && !s.is_active) return false;
       if (statusFilter === "inactive" && s.is_active) return false;
       if (!search.trim()) return true;
@@ -183,9 +200,9 @@ export function AdminSubAdminManagement({
     });
   }, [subAdmins, search, statusFilter]);
 
-  const activeCount = subAdmins.filter((s) => s.is_active).length;
-  const inactiveCount = subAdmins.filter((s) => !s.is_active).length;
-  const distinctOrgs = new Set(subAdmins.map((s) => s.organization_name?.trim()).filter(Boolean)).size;
+  const activeCount = subAdmins.filter((s: any) => s.is_active).length;
+  const inactiveCount = subAdmins.filter((s: any) => !s.is_active).length;
+  const distinctOrgs = new Set(subAdmins.map((s: any) => s.organization_name?.trim()).filter(Boolean)).size;
 
   // Handler: Create Sub-Admin
   const handleCreateSubAdmin = async (e: React.FormEvent) => {
@@ -246,14 +263,22 @@ export function AdminSubAdminManagement({
       qc.invalidateQueries({ queryKey: ["allSubAdmins"] });
       qc.invalidateQueries({ queryKey: ["activeSubAdmins"] });
     } catch (err: any) {
-      const errMsg = err?.message || "Unknown error";
+      let errMsg = err?.message || "Unknown error";
       if (
         errMsg.includes("schema cache") ||
         errMsg.includes("sub_admin_profiles") ||
         errMsg.includes("does not exist") ||
-        err?.code === "PGRST205"
+        errMsg.includes("PGRST205") ||
+        errMsg.includes("PGRST202") ||
+        errMsg.includes("Edge Function") ||
+        errMsg.includes("SQL migration") ||
+        err?.code === "PGRST205" ||
+        err?.code === "PGRST202"
       ) {
         setIsTableMissing(true);
+        if (errMsg.includes("Edge Function returned a non-2xx status code")) {
+          errMsg = "Edge Function / Auth Hook returned an error. Please run the SQL migration shown below in your Supabase SQL Editor to enable direct database creation.";
+        }
       }
       toast.error("Failed to create Sub-Admin: " + errMsg);
     } finally {
@@ -373,8 +398,67 @@ export function AdminSubAdminManagement({
 
   const agentsUnderSelectedSubAdmin = useMemo(() => {
     if (!viewAgentsTarget) return [];
-    return allAgents.filter((a) => a.sub_admin_id === viewAgentsTarget.id);
+    return allAgents.filter((a) => a.sub_admin_id === viewAgentsTarget.id && a.status !== "deleted");
   }, [allAgents, viewAgentsTarget]);
+
+  // Handler: Delete Sub-Admin
+  const openDeleteSubAdminDialog = (subAdmin: any) => {
+    setDeleteTargetSubAdmin(subAdmin);
+    setReassignDestinationId("");
+    const otherActives = subAdmins.filter(
+      (s: any) => s.id !== subAdmin.id && s.is_active && !s.is_deleted
+    );
+    // If active sub-admins exist, default to reassign; otherwise direct
+    setDeleteMode(otherActives.length > 0 ? "reassign" : "direct");
+    setIsDeleteSubAdminOpen(true);
+  };
+
+  const targetAssignedAgents = useMemo(() => {
+    if (!deleteTargetSubAdmin?.id) return [];
+    return allAgents.filter(
+      (a: any) => a.sub_admin_id === deleteTargetSubAdmin.id && a.status !== "deleted"
+    );
+  }, [allAgents, deleteTargetSubAdmin]);
+
+  const availableReassignSubAdmins = useMemo(() => {
+    if (!deleteTargetSubAdmin?.id) return [];
+    return subAdmins.filter(
+      (s: any) => s.id !== deleteTargetSubAdmin.id && s.is_active && !s.is_deleted
+    );
+  }, [subAdmins, deleteTargetSubAdmin]);
+
+  const handleConfirmDeleteSubAdmin = async () => {
+    if (!deleteTargetSubAdmin) return;
+    if (targetAssignedAgents.length > 0 && deleteMode === "reassign" && !reassignDestinationId) {
+      toast.error("Please select an active Sub-Admin to reassign the assigned agents to.");
+      return;
+    }
+
+    setDeleteSubAdminBusy(true);
+    try {
+      const destinationId = deleteMode === "reassign" && targetAssignedAgents.length > 0
+        ? reassignDestinationId
+        : undefined;
+
+      const res = await deleteSubAdminAccount(
+        deleteTargetSubAdmin.id,
+        destinationId
+      );
+      toast.success(res.message);
+      setIsDeleteSubAdminOpen(false);
+      setDeleteTargetSubAdmin(null);
+      refetch();
+      qc.invalidateQueries({ queryKey: ["allSubAdmins"] });
+      qc.invalidateQueries({ queryKey: ["activeSubAdmins"] });
+      qc.invalidateQueries({ queryKey: ["allAgents"] });
+      qc.invalidateQueries({ queryKey: ["allAgentProfiles"] });
+      qc.invalidateQueries({ queryKey: ["subAdminAgents"] });
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to delete Sub-Admin");
+    } finally {
+      setDeleteSubAdminBusy(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -577,7 +661,7 @@ export function AdminSubAdminManagement({
                 </tr>
               </thead>
               <tbody className="divide-y divide-border">
-                {filteredSubAdmins.map((subAdmin) => {
+                {filteredSubAdmins.map((subAdmin: any) => {
                   const assignedCount = agentsCountMap.get(subAdmin.id) || 0;
                   return (
                     <tr
@@ -672,6 +756,15 @@ export function AdminSubAdminManagement({
                             title="Reset password"
                           >
                             <KeyRound className="h-3.5 w-3.5 text-amber-600" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => openDeleteSubAdminDialog(subAdmin)}
+                            title="Delete Sub-Admin"
+                            className="text-destructive hover:bg-destructive/10"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
                           </Button>
                         </div>
                       </td>
@@ -1061,6 +1154,169 @@ export function AdminSubAdminManagement({
           <DialogFooter>
             <Button variant="outline" onClick={() => setIsViewAgentsOpen(false)}>
               Close
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* MODAL 6: Delete Sub-Admin Confirmation */}
+      <Dialog open={isDeleteSubAdminOpen} onOpenChange={setIsDeleteSubAdminOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-destructive">
+              <Trash2 className="h-5 w-5" />
+              Delete Sub-Admin Account
+            </DialogTitle>
+          </DialogHeader>
+
+          <div className="space-y-4 py-2 text-sm">
+            <div className="rounded-lg border p-3.5 bg-muted/40 space-y-1.5 text-xs">
+              <div className="flex justify-between">
+                <span className="text-muted-foreground font-medium">Sub-Admin:</span>
+                <span className="font-semibold text-foreground">{deleteTargetSubAdmin?.full_name}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground font-medium">Email:</span>
+                <span className="font-semibold text-foreground">{deleteTargetSubAdmin?.email}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground font-medium">Organization:</span>
+                <span className="font-semibold text-foreground">{deleteTargetSubAdmin?.organization_name}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-muted-foreground font-medium">Assigned Active Agents:</span>
+                <Badge variant={targetAssignedAgents.length > 0 ? "secondary" : "outline"} className="text-[11px]">
+                  {targetAssignedAgents.length} {targetAssignedAgents.length === 1 ? "Agent" : "Agents"}
+                </Badge>
+              </div>
+            </div>
+
+            {targetAssignedAgents.length > 0 ? (
+              <div className="space-y-3">
+                <div className="text-xs font-semibold text-foreground">
+                  Choose How to Handle {targetAssignedAgents.length} Assigned Agent{targetAssignedAgents.length === 1 ? "" : "s"}:
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5">
+                  {/* Option 1: Reassign Agents & Delete Sub-Admin */}
+                  <div
+                    onClick={() => setDeleteMode("reassign")}
+                    className={`cursor-pointer rounded-lg border p-3.5 transition-all text-left ${
+                      deleteMode === "reassign"
+                        ? "border-primary bg-primary/5 ring-1 ring-primary shadow-xs"
+                        : "border-border hover:bg-muted/30"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2 font-semibold text-xs text-foreground">
+                        <ArrowRightLeft className="h-4 w-4 text-primary shrink-0" />
+                        <span>1. Reassign Agents & Delete Sub-Admin</span>
+                      </div>
+                      <Badge variant="outline" className="text-[10px] bg-background">Recommended</Badge>
+                    </div>
+                    <p className="mt-1.5 text-xs text-muted-foreground pl-6">
+                      Transfer all {targetAssignedAgents.length} agent(s) to another active Sub-Admin partner organization. Beneficiaries, uploaded documents, eligibility history, and check records are safely preserved under the new organization.
+                    </p>
+
+                    {deleteMode === "reassign" && (
+                      <div className="mt-3 pl-6 pt-2.5 border-t space-y-2">
+                        {availableReassignSubAdmins.length === 0 ? (
+                          <div className="rounded border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900">
+                            No other active Sub-Admin currently exists in the system for reassignment. You can select <b>Option 2: Delete Directly</b> below.
+                          </div>
+                        ) : (
+                          <div>
+                            <Label htmlFor="reassign-subadmin-select" className="text-xs font-semibold text-foreground block mb-1.5">
+                              Select Destination Active Sub-Admin <span className="text-destructive">*</span>
+                            </Label>
+                            <Select value={reassignDestinationId} onValueChange={setReassignDestinationId}>
+                              <SelectTrigger id="reassign-subadmin-select" className="text-xs">
+                                <SelectValue placeholder="Choose active Sub-Admin..." />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {availableReassignSubAdmins.map((s: any) => (
+                                  <SelectItem key={s.id} value={s.id} className="text-xs">
+                                    {s.full_name} ({s.organization_name})
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Option 2: Delete Directly */}
+                  <div
+                    onClick={() => setDeleteMode("direct")}
+                    className={`cursor-pointer rounded-lg border p-3.5 transition-all text-left ${
+                      deleteMode === "direct"
+                        ? "border-destructive bg-destructive/5 ring-1 ring-destructive shadow-xs"
+                        : "border-border hover:bg-muted/30"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 font-semibold text-xs text-foreground">
+                      <UserX className="h-4 w-4 text-amber-600 shrink-0" />
+                      <span>2. Delete Directly (Mark Agents as Unassigned)</span>
+                    </div>
+                    <p className="mt-1.5 text-xs text-muted-foreground pl-6">
+                      Delete this Sub-Admin without reassigning agents now. All {targetAssignedAgents.length} agent(s) will be automatically marked as <b>Unassigned</b> and placed in the <b>Unassigned Agents</b> section in the Main Admin Dashboard for later assignment.
+                    </p>
+
+                    {deleteMode === "direct" && (
+                      <div className="mt-3 pl-6 pt-2.5 border-t space-y-1.5 text-xs text-muted-foreground">
+                        <div className="rounded bg-muted/60 p-2.5 border space-y-1">
+                          <p className="font-semibold text-foreground">Direct Deletion Policy:</p>
+                          <p>• All agent accounts, login credentials, citizen beneficiaries, documents, and histories remain 100% preserved.</p>
+                          <p>• Unassigned agents will be temporarily blocked from the Agent Dashboard until you assign them to an active partner Sub-Admin.</p>
+                          <p>• You can assign them at any time from the <b>Unassigned Agents</b> section in Agent Management.</p>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="rounded-lg border bg-muted/30 p-3 text-xs text-muted-foreground space-y-1">
+                <p className="font-semibold text-foreground">Deletion Summary:</p>
+                <p>• This Sub-Admin has no assigned agents.</p>
+                <p>• Login credentials will be revoked immediately and login access will be blocked.</p>
+                <p>• This organization will be removed from future agent registrations.</p>
+                <p>• All historical approval records are permanently retained for audit purposes.</p>
+              </div>
+            )}
+          </div>
+
+          <DialogFooter className="pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsDeleteSubAdminOpen(false)}
+              disabled={deleteSubAdminBusy}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={handleConfirmDeleteSubAdmin}
+              disabled={
+                deleteSubAdminBusy ||
+                (targetAssignedAgents.length > 0 &&
+                  deleteMode === "reassign" &&
+                  (!reassignDestinationId || availableReassignSubAdmins.length === 0))
+              }
+              className="gap-2"
+            >
+              {deleteSubAdminBusy && <RotateCw className="h-4 w-4 animate-spin" />}
+              {deleteSubAdminBusy
+                ? "Deleting Sub-Admin..."
+                : targetAssignedAgents.length > 0 && deleteMode === "direct"
+                ? "Delete Directly & Unassign Agents"
+                : targetAssignedAgents.length > 0 && deleteMode === "reassign"
+                ? "Reassign & Delete Sub-Admin"
+                : "Confirm & Delete Sub-Admin"}
             </Button>
           </DialogFooter>
         </DialogContent>

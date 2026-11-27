@@ -404,5 +404,486 @@ $$;
 
 GRANT EXECUTE ON FUNCTION public.confirm_sub_admin_email(text) TO anon, authenticated;
 
+-- 17. Direct Sub-Admin Account Creation RPC (Bypasses Edge Functions and Auth Hooks)
+CREATE OR REPLACE FUNCTION public.create_sub_admin_account_direct(
+  _full_name text,
+  _email text,
+  _password text,
+  _mobile text,
+  _organization_name text,
+  _designation text,
+  _avatar_url text DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, auth, extensions
+AS $$
+DECLARE
+  v_caller_id uuid;
+  v_user_id uuid;
+  v_normalized_email text := lower(trim(_email));
+  v_existing_user_id uuid;
+  v_encrypted_password text;
+BEGIN
+  -- 1. Verify caller is authenticated
+  v_caller_id := auth.uid();
+  IF v_caller_id IS NULL THEN
+    RETURN jsonb_build_object('success', false, 'error', 'Unauthorized: You must be logged in as an administrator.');
+  END IF;
+
+  -- 2. Verify caller is Main Admin
+  IF NOT public.has_role(v_caller_id, 'admin') THEN
+    RETURN jsonb_build_object('success', false, 'error', 'Forbidden: Only Main Administrator can create Sub-Admin accounts.');
+  END IF;
+
+  -- 3. Validate input parameters
+  IF trim(_full_name) = '' OR v_normalized_email = '' OR length(_password) < 6 OR trim(_organization_name) = '' THEN
+    RETURN jsonb_build_object('success', false, 'error', 'Please provide valid full name, email, organization name, and a password of at least 6 characters.');
+  END IF;
+
+  -- 4. Check if a sub-admin with this email already exists in sub_admin_profiles
+  IF EXISTS (SELECT 1 FROM public.sub_admin_profiles WHERE lower(trim(email)) = v_normalized_email) THEN
+    RETURN jsonb_build_object('success', false, 'error', 'A Sub-Admin with this email already exists.');
+  END IF;
+
+  -- 5. Compute bcrypt hash of password using pgcrypto
+  BEGIN
+    v_encrypted_password := crypt(_password, gen_salt('bf'));
+  EXCEPTION WHEN OTHERS THEN
+    v_encrypted_password := extensions.crypt(_password, extensions.gen_salt('bf'));
+  END;
+
+  -- 6. Check if email already exists in auth.users
+  SELECT id INTO v_existing_user_id FROM auth.users WHERE lower(email) = v_normalized_email LIMIT 1;
+
+  IF v_existing_user_id IS NOT NULL THEN
+    -- Reuse existing auth user and update their password, metadata, and confirmed status
+    v_user_id := v_existing_user_id;
+    UPDATE auth.users
+    SET
+      encrypted_password = v_encrypted_password,
+      email_confirmed_at = COALESCE(email_confirmed_at, now()),
+      raw_user_meta_data = jsonb_build_object(
+        'full_name', trim(_full_name),
+        'organization_name', trim(_organization_name),
+        'role', 'sub_admin'
+      ),
+      updated_at = now()
+    WHERE id = v_user_id;
+  ELSE
+    -- Generate new UUID for user
+    v_user_id := gen_random_uuid();
+
+    -- Insert new user into auth.users (immediately confirmed)
+    INSERT INTO auth.users (
+      instance_id,
+      id,
+      aud,
+      role,
+      email,
+      encrypted_password,
+      email_confirmed_at,
+      raw_app_meta_data,
+      raw_user_meta_data,
+      created_at,
+      updated_at,
+      confirmation_token,
+      email_change,
+      email_change_token_new,
+      recovery_token
+    ) VALUES (
+      '00000000-0000-0000-0000-000000000000',
+      v_user_id,
+      'authenticated',
+      'authenticated',
+      v_normalized_email,
+      v_encrypted_password,
+      now(),
+      '{"provider":"email","providers":["email"]}'::jsonb,
+      jsonb_build_object(
+        'full_name', trim(_full_name),
+        'organization_name', trim(_organization_name),
+        'role', 'sub_admin'
+      ),
+      now(),
+      now(),
+      '',
+      '',
+      '',
+      ''
+    );
+
+    -- Insert into auth.identities
+    INSERT INTO auth.identities (
+      id,
+      user_id,
+      identity_data,
+      provider,
+      provider_id,
+      last_sign_in_at,
+      created_at,
+      updated_at
+    ) VALUES (
+      gen_random_uuid(),
+      v_user_id,
+      jsonb_build_object('sub', v_user_id::text, 'email', v_normalized_email),
+      'email',
+      v_user_id::text,
+      now(),
+      now(),
+      now()
+    );
+  END IF;
+
+  -- 7. Insert / Upsert into public.sub_admin_profiles
+  INSERT INTO public.sub_admin_profiles (
+    id,
+    full_name,
+    email,
+    mobile,
+    organization_name,
+    designation,
+    avatar_url,
+    is_active,
+    created_by,
+    updated_at
+  ) VALUES (
+    v_user_id,
+    trim(_full_name),
+    v_normalized_email,
+    trim(_mobile),
+    trim(_organization_name),
+    trim(_designation),
+    _avatar_url,
+    true,
+    v_caller_id,
+    now()
+  )
+  ON CONFLICT (id) DO UPDATE SET
+    full_name = EXCLUDED.full_name,
+    email = EXCLUDED.email,
+    mobile = EXCLUDED.mobile,
+    organization_name = EXCLUDED.organization_name,
+    designation = EXCLUDED.designation,
+    avatar_url = EXCLUDED.avatar_url,
+    is_active = true,
+    updated_at = now();
+
+  -- 8. Assign 'sub_admin' role in public.user_roles
+  BEGIN
+    INSERT INTO public.user_roles (user_id, role)
+    VALUES (v_user_id, 'sub_admin'::public.app_role)
+    ON CONFLICT (user_id, role) DO NOTHING;
+  EXCEPTION WHEN OTHERS THEN
+    BEGIN
+      INSERT INTO public.user_roles (user_id, role)
+      VALUES (v_user_id, 'sub_admin')
+      ON CONFLICT DO NOTHING;
+    EXCEPTION WHEN OTHERS THEN
+      NULL;
+    END;
+  END;
+
+  RETURN jsonb_build_object(
+    'success', true,
+    'message', format('Sub-Admin account for %s (%s) created and activated successfully!', trim(_full_name), trim(_organization_name)),
+    'sub_admin', jsonb_build_object(
+      'id', v_user_id,
+      'full_name', trim(_full_name),
+      'email', v_normalized_email,
+      'organization_name', trim(_organization_name)
+    )
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.create_sub_admin_account_direct TO authenticated;
+
+-- 18. Ensure columns and constraints exist for soft-deletion and auditing
+ALTER TABLE public.sub_admin_profiles ADD COLUMN IF NOT EXISTS is_deleted boolean DEFAULT false;
+ALTER TABLE public.sub_admin_profiles ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+ALTER TABLE public.sub_admin_profiles ADD COLUMN IF NOT EXISTS deleted_by uuid REFERENCES auth.users(id);
+
+ALTER TABLE public.agent_profiles ADD COLUMN IF NOT EXISTS is_active boolean DEFAULT true;
+ALTER TABLE public.agent_profiles ADD COLUMN IF NOT EXISTS deleted_at timestamptz;
+ALTER TABLE public.agent_profiles ADD COLUMN IF NOT EXISTS deleted_by uuid REFERENCES auth.users(id);
+
+DO $$
+BEGIN
+  ALTER TABLE public.agent_profiles DROP CONSTRAINT IF EXISTS agent_profiles_status_check;
+  ALTER TABLE public.agent_profiles ADD CONSTRAINT agent_profiles_status_check 
+    CHECK (status IN ('unverified', 'pending', 'approved', 'rejected', 'suspended', 'deleted'));
+EXCEPTION WHEN OTHERS THEN
+  NULL;
+END $$;
+
+-- 19. Safe Agent Soft-Deletion RPC by Sub-Admin / Main Admin
+-- PRESERVES all beneficiaries (managed_users), uploaded documents, and eligibility check history!
+CREATE OR REPLACE FUNCTION public.delete_agent_by_sub_admin(_agent_id uuid)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, auth
+AS $$
+DECLARE
+  v_caller_id uuid;
+  v_agent record;
+BEGIN
+  -- 1. Verify caller is authenticated
+  v_caller_id := auth.uid();
+  IF v_caller_id IS NULL THEN
+    RETURN jsonb_build_object('success', false, 'error', 'Unauthorized');
+  END IF;
+
+  -- 2. Lookup agent
+  SELECT id, sub_admin_id, full_name, email, status INTO v_agent
+  FROM public.agent_profiles
+  WHERE id = _agent_id;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('success', false, 'error', 'Agent not found');
+  END IF;
+
+  -- 3. Enforce permissions: caller must be Main Admin OR assigned Sub-Admin
+  IF NOT public.has_role(v_caller_id, 'admin') AND v_agent.sub_admin_id != v_caller_id THEN
+    RETURN jsonb_build_object('success', false, 'error', 'Unauthorized: You can only delete agents assigned to your organization');
+  END IF;
+
+  -- 4. Soft-delete agent in agent_profiles (STRICTLY PRESERVES managed_users, documents, and history!)
+  UPDATE public.agent_profiles
+  SET status = 'deleted',
+      is_active = false,
+      deleted_at = now(),
+      deleted_by = v_caller_id,
+      updated_at = now()
+  WHERE id = _agent_id;
+
+  -- 5. Ban auth user so login is permanently blocked
+  BEGIN
+    UPDATE auth.users
+    SET banned_until = '2999-12-31 23:59:59+00'::timestamptz
+    WHERE id = _agent_id;
+  EXCEPTION WHEN OTHERS THEN
+    NULL;
+  END;
+
+  -- 6. Revoke agent role from user_roles
+  DELETE FROM public.user_roles
+  WHERE user_id = _agent_id AND role = 'agent';
+
+  -- 7. Record deletion in approval history audit log
+  INSERT INTO public.agent_approval_history (
+    agent_id,
+    sub_admin_id,
+    action,
+    previous_status,
+    new_status,
+    reason,
+    actioned_by
+  ) VALUES (
+    _agent_id,
+    v_agent.sub_admin_id,
+    'deleted',
+    v_agent.status,
+    'deleted',
+    'Agent account deactivated and deleted by organization administrator',
+    v_caller_id
+  );
+
+  RETURN jsonb_build_object(
+    'success', true,
+    'message', format('Agent %s (%s) has been deleted successfully.', v_agent.full_name, v_agent.email)
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.delete_agent_by_sub_admin(uuid) TO authenticated;
+
+-- 20. Main Admin Delete Sub-Admin RPC with Agent Reassignment / Unassignment and Audit Logging
+ALTER TABLE public.agent_approval_history DROP CONSTRAINT IF EXISTS agent_approval_history_action_check;
+ALTER TABLE public.agent_approval_history ADD CONSTRAINT agent_approval_history_action_check
+  CHECK (action IN ('approved', 'rejected', 'suspended', 'reactivated', 'reassigned', 'unassigned', 'deleted'));
+
+CREATE OR REPLACE FUNCTION public.delete_sub_admin_by_main_admin(
+  _sub_admin_id uuid,
+  _reassign_to_sub_admin_id uuid DEFAULT NULL
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, auth
+AS $$
+DECLARE
+  v_caller_id uuid;
+  v_target_sub_admin record;
+  v_new_sub_admin record;
+  v_assigned_agent_count integer := 0;
+BEGIN
+  -- 1. Verify caller is authenticated
+  v_caller_id := auth.uid();
+  IF v_caller_id IS NULL THEN
+    RETURN jsonb_build_object('success', false, 'error', 'Unauthorized: You must be logged in.');
+  END IF;
+
+  -- 2. Verify caller is Main Admin
+  IF NOT public.has_role(v_caller_id, 'admin') THEN
+    RETURN jsonb_build_object('success', false, 'error', 'Forbidden: Only Main Administrator can delete Sub-Admin accounts.');
+  END IF;
+
+  -- 3. Check target Sub-Admin exists
+  SELECT id, full_name, email, organization_name INTO v_target_sub_admin
+  FROM public.sub_admin_profiles
+  WHERE id = _sub_admin_id;
+
+  IF NOT FOUND THEN
+    RETURN jsonb_build_object('success', false, 'error', 'Sub-Admin account not found.');
+  END IF;
+
+  -- 4. Count active/non-deleted agents assigned to this Sub-Admin
+  SELECT count(*) INTO v_assigned_agent_count
+  FROM public.agent_profiles
+  WHERE sub_admin_id = _sub_admin_id AND status != 'deleted';
+
+  -- 5. Handle assigned agents if any
+  IF v_assigned_agent_count > 0 THEN
+    IF _reassign_to_sub_admin_id IS NOT NULL THEN
+      IF _reassign_to_sub_admin_id = _sub_admin_id THEN
+        RETURN jsonb_build_object('success', false, 'error', 'Cannot reassign agents to the same Sub-Admin being deleted.');
+      END IF;
+
+      -- Verify destination Sub-Admin exists, is active, and not deleted
+      SELECT id, full_name, organization_name INTO v_new_sub_admin
+      FROM public.sub_admin_profiles
+      WHERE id = _reassign_to_sub_admin_id
+        AND is_active = true
+        AND COALESCE(is_deleted, false) = false;
+
+      IF NOT FOUND THEN
+        RETURN jsonb_build_object('success', false, 'error', 'The destination Sub-Admin is invalid or inactive. Please choose an active Sub-Admin.');
+      END IF;
+
+      -- Reassign all agents to the destination Sub-Admin
+      UPDATE public.agent_profiles
+      SET sub_admin_id = _reassign_to_sub_admin_id,
+          updated_at = now()
+      WHERE sub_admin_id = _sub_admin_id;
+
+      -- Log reassignment in agent_approval_history for each reassigned agent
+      INSERT INTO public.agent_approval_history (
+        agent_id,
+        sub_admin_id,
+        action,
+        previous_status,
+        new_status,
+        reason,
+        actioned_by
+      )
+      SELECT
+        id,
+        _reassign_to_sub_admin_id,
+        'reassigned',
+        status,
+        status,
+        format('Automatically reassigned to %s (%s) upon deletion of previous Sub-Admin %s (%s)', v_new_sub_admin.full_name, v_new_sub_admin.organization_name, v_target_sub_admin.full_name, v_target_sub_admin.organization_name),
+        v_caller_id
+      FROM public.agent_profiles
+      WHERE sub_admin_id = _reassign_to_sub_admin_id AND updated_at = now();
+    ELSE
+      -- Option 2: Delete directly without reassignment
+      -- Mark all assigned agents as Unassigned (sub_admin_id = NULL)
+      UPDATE public.agent_profiles
+      SET sub_admin_id = NULL,
+          updated_at = now()
+      WHERE sub_admin_id = _sub_admin_id;
+
+      -- Log unassignment in agent_approval_history for each unassigned agent
+      INSERT INTO public.agent_approval_history (
+        agent_id,
+        sub_admin_id,
+        action,
+        previous_status,
+        new_status,
+        reason,
+        actioned_by
+      )
+      SELECT
+        id,
+        NULL,
+        'unassigned',
+        status,
+        status,
+        format('Automatically marked as unassigned upon direct deletion of previous Sub-Admin %s (%s) by Main Admin', v_target_sub_admin.full_name, v_target_sub_admin.organization_name),
+        v_caller_id
+      FROM public.agent_profiles
+      WHERE sub_admin_id IS NULL AND updated_at = now();
+    END IF;
+  END IF;
+
+  -- 6. Mark Sub-Admin as deleted and inactive (soft-delete preserving history)
+  UPDATE public.sub_admin_profiles
+  SET is_active = false,
+      is_deleted = true,
+      deleted_at = now(),
+      deleted_by = v_caller_id,
+      updated_at = now()
+  WHERE id = _sub_admin_id;
+
+  -- 7. Ban auth user so login is permanently blocked
+  BEGIN
+    UPDATE auth.users
+    SET banned_until = '2999-12-31 23:59:59+00'::timestamptz
+    WHERE id = _sub_admin_id;
+  EXCEPTION WHEN OTHERS THEN
+    NULL;
+  END;
+
+  -- 8. Revoke sub_admin role
+  DELETE FROM public.user_roles
+  WHERE user_id = _sub_admin_id AND role = 'sub_admin';
+
+  RETURN jsonb_build_object(
+    'success', true,
+    'message', format(
+      'Sub-Admin %s (%s) deleted successfully.%s',
+      v_target_sub_admin.full_name,
+      v_target_sub_admin.organization_name,
+      CASE
+        WHEN v_assigned_agent_count > 0 AND _reassign_to_sub_admin_id IS NOT NULL THEN
+          format(' %s agent(s) were reassigned to %s.', v_assigned_agent_count, v_new_sub_admin.organization_name)
+        WHEN v_assigned_agent_count > 0 AND _reassign_to_sub_admin_id IS NULL THEN
+          format(' %s agent(s) were marked as Unassigned.', v_assigned_agent_count)
+        ELSE ''
+      END
+    )
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.delete_sub_admin_by_main_admin(uuid, uuid) TO authenticated;
+
+-- 21. Ensure update/delete grants and RLS on sub_admin_profiles and agent_profiles
+GRANT UPDATE, DELETE ON public.sub_admin_profiles TO authenticated;
+GRANT UPDATE, DELETE ON public.agent_profiles TO authenticated;
+GRANT INSERT, SELECT, DELETE ON public.agent_approval_history TO authenticated;
+
+DROP POLICY IF EXISTS "admin and sub_admin agent_profiles delete" ON public.agent_profiles;
+CREATE POLICY "admin and sub_admin agent_profiles delete"
+ON public.agent_profiles
+FOR DELETE TO authenticated
+USING (
+  public.has_role(auth.uid(), 'admin')
+  OR sub_admin_id = auth.uid()
+);
+
+DROP POLICY IF EXISTS "admin sub_admin_profiles delete" ON public.sub_admin_profiles;
+CREATE POLICY "admin sub_admin_profiles delete"
+ON public.sub_admin_profiles
+FOR DELETE TO authenticated
+USING (
+  public.has_role(auth.uid(), 'admin')
+);
+
 -- Notify PostgREST to reload schema cache immediately
 NOTIFY pgrst, 'reload schema';
+

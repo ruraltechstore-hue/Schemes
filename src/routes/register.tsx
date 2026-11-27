@@ -48,12 +48,13 @@ function Register() {
         if (typeof supabase?.from !== "function") return;
         const fromRes = supabase.from("sub_admin_profiles");
         if (typeof fromRes?.select !== "function") return;
-        const query = fromRes.select("id, full_name, email, organization_name, designation, avatar_url, is_active");
+        const query = fromRes.select("id, full_name, email, organization_name, designation, avatar_url, is_active, is_deleted");
         const filtered = typeof query?.eq === "function" ? query.eq("is_active", true) : query;
         const ordered = typeof filtered?.order === "function" ? filtered.order("organization_name", { ascending: true }) : filtered;
         const { data, error } = await ordered;
         if (!error && Array.isArray(data) && isMounted) {
-          setActiveSubAdmins(data);
+          const validSubAdmins = data.filter((s: any) => s.is_active && !s.is_deleted);
+          setActiveSubAdmins(validSubAdmins);
         }
         if (isMounted) setSubAdminsLoading(false);
       } catch {
@@ -198,6 +199,26 @@ function Register() {
     setBusy(true);
 
     try {
+      // Check if this email belongs to a deleted or suspended agent to prevent bypassing restrictions
+      try {
+        const { data: existingAgent } = await supabase
+          .from("agent_profiles")
+          .select("id, status")
+          .ilike("email", email)
+          .maybeSingle();
+
+        if (existingAgent && (existingAgent.status === "deleted" || existingAgent.status === "suspended")) {
+          const msg = "This email address is associated with a deactivated or deleted agent account. Re-registration is restricted. Please contact the administrator.";
+          setErrorMessage(msg);
+          toast.error(msg);
+          setBusy(false);
+          isSubmittingRef.current = false;
+          return;
+        }
+      } catch {
+        // ignore
+      }
+
       // 1. Create the user using Supabase Auth's signUp method with email and password
       const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
         email,

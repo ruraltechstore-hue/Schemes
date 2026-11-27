@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useLocation, useNavigate, Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -27,6 +27,12 @@ import {
   TrendingUp,
   UserCheck,
   Check,
+  Trash2,
+  Bell,
+  Inbox,
+  CheckCheck,
+  BarChart3,
+  Calendar,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -34,6 +40,15 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import { Progress } from "@/components/ui/progress";
+import {
+  Breadcrumb,
+  BreadcrumbList,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from "@/components/ui/breadcrumb";
 import {
   Dialog,
   DialogContent,
@@ -56,11 +71,18 @@ import {
   useSubAdminAgents,
   useSubAdminApprovalHistory,
 } from "@/hooks/use-agent-data";
-import { editSubAdminDetails } from "@/lib/subadmin-client";
+import { editSubAdminDetails, deleteAgentBySubAdmin } from "@/lib/subadmin-client";
 
-export default SubAdminDashboard;
+export type SubAdminTab =
+  | "overview"
+  | "approvals"
+  | "agents"
+  | "beneficiaries"
+  | "performance"
+  | "reports"
+  | "profile";
 
-function SubAdminDashboard() {
+export default function SubAdminDashboard({ defaultTab }: { defaultTab?: SubAdminTab } = {}) {
   const qc = useQueryClient();
   const location = useLocation();
   const navigate = useNavigate();
@@ -70,31 +92,80 @@ function SubAdminDashboard() {
   const { data: myAgents = [], isLoading: agentsLoading, refetch: refetchAgents } = useSubAdminAgents(user?.id);
   const { data: approvalHistory = [] } = useSubAdminApprovalHistory(undefined, user?.id);
 
-  // Tab State
-  const [activeTab, setActiveTab] = useState<
-    "overview" | "approvals" | "agents" | "beneficiaries" | "reports" | "profile"
-  >(() => {
-    const params = new URLSearchParams(window.location.search);
-    const tabParam = params.get("tab");
-    if (
-      tabParam &&
-      ["overview", "approvals", "agents", "beneficiaries", "reports", "profile"].includes(tabParam)
-    ) {
-      return tabParam as any;
-    }
-    return "overview";
-  });
+  // Determine active tab directly from URL pathname or query parameter
+  const getTabFromLocation = (): SubAdminTab => {
+    const pathname = location.pathname;
+    if (pathname === "/sub-admin/approvals") return "approvals";
+    if (pathname === "/sub-admin/agents") return "agents";
+    if (pathname === "/sub-admin/beneficiaries") return "beneficiaries";
+    if (pathname === "/sub-admin/performance") return "performance";
+    if (pathname === "/sub-admin/reports") return "reports";
+    if (pathname === "/sub-admin/profile" || pathname === "/sub-admin/settings") return "profile";
 
-  useEffect(() => {
     const params = new URLSearchParams(location.search);
-    const tabParam = params.get("tab");
+    const tabParam = params.get("tab") as SubAdminTab | null;
     if (
       tabParam &&
-      ["overview", "approvals", "agents", "beneficiaries", "reports", "profile"].includes(tabParam)
+      [
+        "overview",
+        "approvals",
+        "agents",
+        "beneficiaries",
+        "performance",
+        "reports",
+        "profile",
+      ].includes(tabParam)
     ) {
-      setActiveTab(tabParam as any);
+      return tabParam;
     }
-  }, [location.search]);
+
+    if (defaultTab) return defaultTab;
+    return "overview";
+  };
+
+  const activeTab = getTabFromLocation();
+
+  const getPageTitle = (tab: SubAdminTab) => {
+    switch (tab) {
+      case "overview":
+        return "Overview";
+      case "approvals":
+        return "Agent Approval Requests";
+      case "agents":
+        return "My Agents";
+      case "beneficiaries":
+        return "Beneficiaries";
+      case "performance":
+        return "Agent Performance";
+      case "reports":
+        return "Reports";
+      case "profile":
+        return "Profile & Settings";
+      default:
+        return "Dashboard";
+    }
+  };
+
+  const getPageSubtitle = (tab: SubAdminTab) => {
+    switch (tab) {
+      case "overview":
+        return `Welcome, ${subAdminProfile?.full_name || "Sub-Admin"} (${subAdminProfile?.designation || "Sub-Admin"}) · Assigned agent routing & beneficiary governance`;
+      case "approvals":
+        return `Review and verify agent applications applying to represent ${subAdminProfile?.organization_name || "your organization"}`;
+      case "agents":
+        return `Manage verified and active agents assigned to ${subAdminProfile?.organization_name || "your organization"}`;
+      case "beneficiaries":
+        return "Citizen beneficiaries registered by your certified agents across operational districts";
+      case "performance":
+        return "Productivity benchmarks, citizen enrollments, and activity metrics across active agents";
+      case "reports":
+        return "Demographic breakdowns, scheme distribution insights, and regional coverage statistics";
+      case "profile":
+        return "Manage your personal credentials, contact details, and organization preferences";
+      default:
+        return "";
+    }
+  };
 
   // Query beneficiaries registered by agents of this Sub-Admin
   const agentIds = useMemo(() => myAgents.map((a) => a.id), [myAgents]);
@@ -143,6 +214,11 @@ function SubAdminDashboard() {
   const [isReactivateOpen, setIsReactivateOpen] = useState(false);
   const [reactivateTarget, setReactivateTarget] = useState<any | null>(null);
 
+  // Delete Agent Dialog
+  const [isDeleteOpen, setIsDeleteOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<any | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+
   const [actionBusy, setActionBusy] = useState(false);
 
   // Profile Edit State
@@ -170,6 +246,7 @@ function SubAdminDashboard() {
   const approvedAgents = useMemo(() => myAgents.filter((a) => a.status === "approved"), [myAgents]);
   const suspendedAgents = useMemo(() => myAgents.filter((a) => a.status === "suspended"), [myAgents]);
   const rejectedAgents = useMemo(() => myAgents.filter((a) => a.status === "rejected"), [myAgents]);
+  const activeMyAgents = useMemo(() => myAgents.filter((a) => a.status !== "deleted"), [myAgents]);
 
   // Agent Map for lookup
   const agentMap = useMemo(() => new Map(myAgents.map((a) => [a.id, a])), [myAgents]);
@@ -177,6 +254,61 @@ function SubAdminDashboard() {
   // Search states
   const [agentSearch, setAgentSearch] = useState("");
   const [beneficiarySearch, setBeneficiarySearch] = useState("");
+
+  // Eligibility checks count for this organization
+  const { data: eligibilityChecksCount = 0 } = useQuery({
+    queryKey: ["subAdminChecksCount", agentIds],
+    enabled: agentIds.length > 0,
+    queryFn: async () => {
+      try {
+        const { count, error } = await supabase
+          .from("user_scheme_matches")
+          .select("*", { count: "exact", head: true })
+          .in("agent_id", agentIds);
+        if (error) return 0;
+        return count || 0;
+      } catch {
+        return 0;
+      }
+    },
+  });
+
+  // Demographic breakdowns for Reports tab
+  const categoryCounts = useMemo(() => {
+    const map: Record<string, number> = { General: 0, OBC: 0, SC: 0, ST: 0 };
+    beneficiaries.forEach((b: any) => {
+      const cat = b.category || "General";
+      map[cat] = (map[cat] || 0) + 1;
+    });
+    return map;
+  }, [beneficiaries]);
+
+  const genderCounts = useMemo(() => {
+    const map: Record<string, number> = { Male: 0, Female: 0, Other: 0 };
+    beneficiaries.forEach((b: any) => {
+      const g = b.gender || "Other";
+      map[g] = (map[g] || 0) + 1;
+    });
+    return map;
+  }, [beneficiaries]);
+
+  const areaCounts = useMemo(() => {
+    const map: Record<string, number> = { Rural: 0, Urban: 0 };
+    beneficiaries.forEach((b: any) => {
+      const a = b.area || "Rural";
+      map[a] = (map[a] || 0) + 1;
+    });
+    return map;
+  }, [beneficiaries]);
+
+  const districtCounts = useMemo(() => {
+    const map: Record<string, number> = {};
+    beneficiaries.forEach((b: any) => {
+      const d = b.district || "Unassigned District";
+      map[d] = (map[d] || 0) + 1;
+    });
+    return Object.entries(map).sort((a, b) => b[1] - a[1]);
+  }, [beneficiaries]);
 
   // Handler: Approve Agent
   const openApprove = (agent: any) => {
@@ -376,6 +508,30 @@ function SubAdminDashboard() {
     }
   };
 
+  // Handler: Delete Agent permanently
+  const openDelete = (agent: any) => {
+    setDeleteTarget(agent);
+    setIsDeleteOpen(true);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleteBusy(true);
+    try {
+      const res = await deleteAgentBySubAdmin(deleteTarget.id);
+      toast.success(res.message);
+      setIsDeleteOpen(false);
+      setDeleteTarget(null);
+      refetchAgents();
+      qc.invalidateQueries({ queryKey: ["subAdminAgents"] });
+      qc.invalidateQueries({ queryKey: ["allAgents"] });
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to delete agent");
+    } finally {
+      setDeleteBusy(false);
+    }
+  };
+
   // Handler: Save Profile Settings
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -400,9 +556,12 @@ function SubAdminDashboard() {
     }
   };
 
-  const handleTabChange = (tab: typeof activeTab) => {
-    setActiveTab(tab);
-    navigate(`/sub-admin?tab=${tab}`, { replace: true });
+  const handleTabChange = (tab: SubAdminTab) => {
+    if (tab === "overview") {
+      navigate("/sub-admin");
+    } else {
+      navigate(`/sub-admin/${tab}`);
+    }
   };
 
   if (roleLoading || profileLoading) {
@@ -443,6 +602,25 @@ function SubAdminDashboard() {
 
   return (
     <div className="space-y-6">
+      {/* Dynamic Page Breadcrumb */}
+      <Breadcrumb data-testid="subadmin-breadcrumb" className="pb-1">
+        <BreadcrumbList>
+          <BreadcrumbItem>
+            <BreadcrumbLink asChild>
+              <Link to="/sub-admin" className="text-muted-foreground hover:text-foreground">
+                Sub-Admin Portal
+              </Link>
+            </BreadcrumbLink>
+          </BreadcrumbItem>
+          <BreadcrumbSeparator />
+          <BreadcrumbItem>
+            <BreadcrumbPage className="font-semibold text-foreground">
+              {getPageTitle(activeTab)}
+            </BreadcrumbPage>
+          </BreadcrumbItem>
+        </BreadcrumbList>
+      </Breadcrumb>
+
       {/* Portal Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 rounded-2xl bg-gradient-to-r from-primary/10 via-primary/5 to-transparent p-6 border shadow-sm">
         <div className="flex items-center gap-4">
@@ -452,14 +630,16 @@ function SubAdminDashboard() {
           <div>
             <div className="flex items-center gap-2">
               <h1 className="text-2xl font-bold tracking-tight text-foreground">
-                {subAdminProfile?.organization_name || "Partner Organization"}
+                {activeTab === "overview"
+                  ? (subAdminProfile?.organization_name || "Partner Organization")
+                  : getPageTitle(activeTab)}
               </h1>
               <Badge className="bg-primary/20 text-primary border-primary/30">
-                Sub-Admin Portal
+                {activeTab === "overview" ? "Sub-Admin Portal" : (subAdminProfile?.organization_name || "Sub-Admin")}
               </Badge>
             </div>
             <p className="text-xs text-muted-foreground mt-0.5">
-              Welcome, <span className="font-semibold text-foreground">{subAdminProfile?.full_name}</span> ({subAdminProfile?.designation || "Sub-Admin"}) · Assigned agent routing & beneficiary governance
+              {getPageSubtitle(activeTab)}
             </p>
           </div>
         </div>
@@ -480,103 +660,17 @@ function SubAdminDashboard() {
         </div>
       </div>
 
-      {/* Tab Navigation Navigation Bar */}
-      <div className="flex flex-wrap items-center gap-1 border-b">
-        <button
-          type="button"
-          onClick={() => handleTabChange("overview")}
-          className={`flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-semibold transition-colors ${
-            activeTab === "overview"
-              ? "border-primary text-primary"
-              : "border-transparent text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          <LayoutDashboard className="h-4 w-4" />
-          Overview
-        </button>
-
-        <button
-          type="button"
-          onClick={() => handleTabChange("approvals")}
-          className={`flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-semibold transition-colors ${
-            activeTab === "approvals"
-              ? "border-primary text-primary"
-              : "border-transparent text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          <ShieldCheck className="h-4 w-4" />
-          Agent Approvals
-          {pendingAgents.length > 0 && (
-            <Badge className="bg-amber-500 text-white px-1.5 py-0 text-[11px] font-bold">
-              {pendingAgents.length}
-            </Badge>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => handleTabChange("agents")}
-          className={`flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-semibold transition-colors ${
-            activeTab === "agents"
-              ? "border-primary text-primary"
-              : "border-transparent text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          <Users className="h-4 w-4" />
-          My Agents ({approvedAgents.length})
-        </button>
-
-        <button
-          type="button"
-          onClick={() => handleTabChange("beneficiaries")}
-          className={`flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-semibold transition-colors ${
-            activeTab === "beneficiaries"
-              ? "border-primary text-primary"
-              : "border-transparent text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          <FileText className="h-4 w-4" />
-          Beneficiaries ({beneficiaries.length})
-        </button>
-
-        <button
-          type="button"
-          onClick={() => handleTabChange("reports")}
-          className={`flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-semibold transition-colors ${
-            activeTab === "reports"
-              ? "border-primary text-primary"
-              : "border-transparent text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          <FileBarChart className="h-4 w-4" />
-          Performance
-        </button>
-
-        <button
-          type="button"
-          onClick={() => handleTabChange("profile")}
-          className={`flex items-center gap-2 border-b-2 px-4 py-3 text-sm font-semibold transition-colors ${
-            activeTab === "profile"
-              ? "border-primary text-primary"
-              : "border-transparent text-muted-foreground hover:text-foreground"
-          }`}
-        >
-          <User className="h-4 w-4" />
-          Profile
-        </button>
-      </div>
-
-      {/* TAB 1: OVERVIEW */}
+      {/* TAB 1: OVERVIEW PAGE */}
       {activeTab === "overview" && (
         <div className="space-y-6">
-          {/* Key Metrics strictly isolated to this Sub-Admin */}
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-3.5">
+          {/* Summary KPI Cards Grid (6 statistics) */}
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3.5">
             <div className="rounded-xl border bg-card p-4 shadow-sm">
               <div className="flex items-center justify-between text-muted-foreground">
                 <span className="text-xs font-medium">Assigned Agents</span>
                 <Users className="h-4 w-4 text-primary" />
               </div>
-              <p className="mt-2 text-2xl font-bold">{myAgents.length}</p>
+              <p className="mt-2 text-2xl font-bold">{activeMyAgents.length}</p>
               <span className="text-[11px] text-muted-foreground">Under {subAdminProfile?.organization_name}</span>
             </div>
 
@@ -595,82 +689,164 @@ function SubAdminDashboard() {
                 <Clock className="h-4 w-4 text-amber-600" />
               </div>
               <p className="mt-2 text-2xl font-bold text-amber-600">{pendingAgents.length}</p>
-              <span className="text-[11px] text-muted-foreground">Awaiting your review</span>
+              <span className="text-[11px] text-muted-foreground">Awaiting review</span>
             </div>
 
             <div className="rounded-xl border bg-card p-4 shadow-sm">
               <div className="flex items-center justify-between text-muted-foreground">
-                <span className="text-xs font-medium">Beneficiaries Registered</span>
+                <span className="text-xs font-medium">Beneficiaries</span>
                 <FileText className="h-4 w-4 text-blue-600" />
               </div>
               <p className="mt-2 text-2xl font-bold text-blue-600">{beneficiaries.length}</p>
               <span className="text-[11px] text-muted-foreground">Citizens enrolled</span>
             </div>
 
-            <div className="rounded-xl border bg-card p-4 shadow-sm col-span-2 md:col-span-1">
+            <div className="rounded-xl border bg-card p-4 shadow-sm">
+              <div className="flex items-center justify-between text-muted-foreground">
+                <span className="text-xs font-medium">Eligibility Checks</span>
+                <CheckCircle2 className="h-4 w-4 text-purple-600" />
+              </div>
+              <p className="mt-2 text-2xl font-bold text-purple-600">{eligibilityChecksCount}</p>
+              <span className="text-[11px] text-muted-foreground">Evaluations run</span>
+            </div>
+
+            <div className="rounded-xl border bg-card p-4 shadow-sm">
               <div className="flex items-center justify-between text-muted-foreground">
                 <span className="text-xs font-medium">Approval Actions</span>
                 <TrendingUp className="h-4 w-4 text-indigo-600" />
               </div>
               <p className="mt-2 text-2xl font-bold text-indigo-600">{approvalHistory.length}</p>
-              <span className="text-[11px] text-muted-foreground">Total decisions logged</span>
+              <span className="text-[11px] text-muted-foreground">Audit decisions logged</span>
             </div>
           </div>
 
-          {/* Pending Approval Requests Section */}
-          <div className="rounded-xl border bg-card p-5 shadow-sm space-y-4">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-semibold text-foreground flex items-center gap-2">
-                  <ShieldCheck className="h-4 w-4 text-amber-600" />
-                  Pending Agent Approval Requests
-                </h3>
-                <p className="text-xs text-muted-foreground">
-                  New agents who registered and chose your organization for verification.
-                </p>
-              </div>
-              {pendingAgents.length > 0 && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => handleTabChange("approvals")}
-                  className="gap-1 text-xs"
-                >
-                  View All ({pendingAgents.length}) <ArrowRight className="h-3 w-3" />
+          {/* Quick Shortcuts Bar */}
+          <div className="flex flex-wrap items-center gap-2 p-3 bg-muted/40 rounded-xl border">
+            <span className="text-xs font-semibold text-muted-foreground mr-1">Quick Links:</span>
+            <Button variant="outline" size="sm" asChild className="h-7 text-xs gap-1.5">
+              <Link to="/sub-admin/approvals">
+                <ShieldCheck className="h-3.5 w-3.5 text-amber-600" />
+                Review Approvals ({pendingAgents.length})
+              </Link>
+            </Button>
+            <Button variant="outline" size="sm" asChild className="h-7 text-xs gap-1.5">
+              <Link to="/sub-admin/agents">
+                <Users className="h-3.5 w-3.5 text-primary" />
+                Manage Agents ({approvedAgents.length})
+              </Link>
+            </Button>
+            <Button variant="outline" size="sm" asChild className="h-7 text-xs gap-1.5">
+              <Link to="/sub-admin/beneficiaries">
+                <FileText className="h-3.5 w-3.5 text-blue-600" />
+                Beneficiary Directory ({beneficiaries.length})
+              </Link>
+            </Button>
+            <Button variant="outline" size="sm" asChild className="h-7 text-xs gap-1.5">
+              <Link to="/sub-admin/performance">
+                <TrendingUp className="h-3.5 w-3.5 text-emerald-600" />
+                Performance Metrics
+              </Link>
+            </Button>
+            <Button variant="outline" size="sm" asChild className="h-7 text-xs gap-1.5">
+              <Link to="/sub-admin/reports">
+                <FileBarChart className="h-3.5 w-3.5 text-indigo-600" />
+                Reports & Analytics
+              </Link>
+            </Button>
+          </div>
+
+          {/* Summary Sections: Recent Agent Activity & Recent Beneficiaries */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {/* Recent Agent Activity */}
+            <div className="rounded-xl border bg-card p-5 shadow-sm space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-semibold text-foreground flex items-center gap-2">
+                    <Users className="h-4 w-4 text-primary" />
+                    Recent Agent Activity
+                  </h3>
+                  <p className="text-xs text-muted-foreground">
+                    Latest agents and approval decisions under {subAdminProfile?.organization_name}
+                  </p>
+                </div>
+                <Button variant="ghost" size="sm" asChild className="h-7 text-xs text-primary gap-1">
+                  <Link to="/sub-admin/agents">
+                    View All <ArrowRight className="h-3 w-3" />
+                  </Link>
                 </Button>
+              </div>
+
+              {activeMyAgents.length === 0 ? (
+                <div className="rounded-lg border border-dashed py-8 text-center text-xs text-muted-foreground">
+                  No agents currently assigned to your organization.
+                </div>
+              ) : (
+                <div className="divide-y divide-border text-xs">
+                  {activeMyAgents.slice(0, 5).map((agent) => (
+                    <div key={agent.id} className="py-2.5 flex items-center justify-between">
+                      <div>
+                        <span className="font-semibold text-foreground">{agent.full_name}</span>
+                        <span className="text-muted-foreground ml-2">({agent.agency_name} · {agent.district})</span>
+                      </div>
+                      <Badge
+                        className={
+                          agent.status === "approved"
+                            ? "bg-emerald-100 text-emerald-800 border-emerald-300"
+                            : agent.status === "pending"
+                            ? "bg-amber-100 text-amber-800 border-amber-300"
+                            : "bg-red-100 text-red-800"
+                        }
+                      >
+                        {agent.status}
+                      </Badge>
+                    </div>
+                  ))}
+                </div>
               )}
             </div>
 
-            {pendingAgents.length === 0 ? (
-              <div className="rounded-lg border border-dashed py-8 text-center text-xs text-muted-foreground">
-                No pending registration requests for your organization.
+            {/* Recent Citizen Enrollments Summary */}
+            <div className="rounded-xl border bg-card p-5 shadow-sm space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-semibold text-foreground flex items-center gap-2">
+                    <FileText className="h-4 w-4 text-blue-600" />
+                    Recent Citizen Enrollments
+                  </h3>
+                  <p className="text-xs text-muted-foreground">
+                    Latest beneficiaries registered across your operational districts
+                  </p>
+                </div>
+                <Button variant="ghost" size="sm" asChild className="h-7 text-xs text-primary gap-1">
+                  <Link to="/sub-admin/beneficiaries">
+                    View All <ArrowRight className="h-3 w-3" />
+                  </Link>
+                </Button>
               </div>
-            ) : (
-              <div className="divide-y divide-border rounded-lg border overflow-hidden">
-                {pendingAgents.slice(0, 3).map((agent) => (
-                  <div key={agent.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-muted/30 transition-colors">
-                    <div>
-                      <div className="font-semibold text-foreground">{agent.full_name}</div>
-                      <div className="text-xs text-muted-foreground flex items-center gap-2 mt-0.5">
-                        <span>{agent.agency_name}</span>
-                        <span>·</span>
-                        <span>{agent.district}, {agent.state}</span>
-                        <span>·</span>
-                        <span>{agent.mobile}</span>
+
+              {beneficiaries.length === 0 ? (
+                <div className="rounded-lg border border-dashed py-8 text-center text-xs text-muted-foreground">
+                  No citizen beneficiaries registered yet.
+                </div>
+              ) : (
+                <div className="divide-y divide-border text-xs">
+                  {beneficiaries.slice(0, 5).map((b) => {
+                    const agent = agentMap.get(b.agent_id);
+                    return (
+                      <div key={b.id} className="py-2.5 flex items-center justify-between">
+                        <div>
+                          <span className="font-semibold text-foreground">{b.full_name}</span>
+                          <span className="text-muted-foreground ml-2">({b.district}, {b.category || "General"})</span>
+                        </div>
+                        <span className="text-muted-foreground">
+                          By: <span className="font-medium text-foreground">{agent?.full_name || "Agent"}</span>
+                        </span>
                       </div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <Button size="sm" variant="outline" onClick={() => openApprove(agent)} className="h-8 gap-1 text-emerald-700 hover:bg-emerald-50">
-                        <CheckCircle2 className="h-3.5 w-3.5" /> Approve
-                      </Button>
-                      <Button size="sm" variant="outline" onClick={() => openReject(agent)} className="h-8 gap-1 text-destructive hover:bg-destructive/10">
-                        <XCircle className="h-3.5 w-3.5" /> Reject
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -756,6 +932,15 @@ function SubAdminDashboard() {
                             <XCircle className="h-3.5 w-3.5" />
                             Reject
                           </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="text-muted-foreground hover:text-destructive hover:bg-destructive/10 h-8 w-8 p-0"
+                            onClick={() => openDelete(agent)}
+                            title="Delete Registration Request"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
                         </div>
                       </td>
                     </tr>
@@ -800,7 +985,7 @@ function SubAdminDashboard() {
               <tbody className="divide-y divide-border">
                 {myAgents
                   .filter((a) => {
-                    if (a.status === "pending") return false;
+                    if (a.status === "pending" || a.status === "rejected" || a.status === "deleted") return false;
                     if (!agentSearch.trim()) return true;
                     const q = agentSearch.toLowerCase();
                     return (
@@ -861,6 +1046,16 @@ function SubAdminDashboard() {
                               Reactivate
                             </Button>
                           )}
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="text-muted-foreground hover:text-destructive hover:bg-destructive/10 h-8 gap-1"
+                            onClick={() => openDelete(agent)}
+                            title="Delete Agent Permanently"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                            Delete
+                          </Button>
                         </div>
                       </td>
                     </tr>
@@ -964,10 +1159,10 @@ function SubAdminDashboard() {
         </div>
       )}
 
-      {/* TAB 5: PERFORMANCE & REPORTS */}
-      {activeTab === "reports" && (
+      {/* TAB 5: AGENT PERFORMANCE */}
+      {activeTab === "performance" && (
         <div className="space-y-6">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="rounded-xl border bg-card p-5 shadow-sm space-y-2">
               <span className="text-xs font-semibold uppercase text-muted-foreground">Total Citizens Enrolled</span>
               <p className="text-3xl font-bold text-foreground">{beneficiaries.length}</p>
@@ -975,44 +1170,256 @@ function SubAdminDashboard() {
             </div>
 
             <div className="rounded-xl border bg-card p-5 shadow-sm space-y-2">
-              <span className="text-xs font-semibold uppercase text-muted-foreground">Avg Beneficiaries / Agent</span>
-              <p className="text-3xl font-bold text-emerald-600">
-                {approvedAgents.length > 0 ? (beneficiaries.length / approvedAgents.length).toFixed(1) : 0}
+              <span className="text-xs font-semibold uppercase text-muted-foreground">Active Field Agents</span>
+              <p className="text-3xl font-bold text-emerald-600">{approvedAgents.length}</p>
+              <p className="text-xs text-muted-foreground">Currently approved and active in the field</p>
+            </div>
+
+            <div className="rounded-xl border bg-card p-5 shadow-sm space-y-2">
+              <span className="text-xs font-semibold uppercase text-muted-foreground">Avg Citizens / Agent</span>
+              <p className="text-3xl font-bold text-primary">
+                {approvedAgents.length > 0 ? (beneficiaries.length / approvedAgents.length).toFixed(1) : "0.0"}
               </p>
-              <p className="text-xs text-muted-foreground">Average productivity per active agent</p>
+              <p className="text-xs text-muted-foreground">Average productivity per approved agent</p>
             </div>
 
             <div className="rounded-xl border bg-card p-5 shadow-sm space-y-2">
               <span className="text-xs font-semibold uppercase text-muted-foreground">Agent Approval Rate</span>
-              <p className="text-3xl font-bold text-primary">
+              <p className="text-3xl font-bold text-indigo-600">
                 {myAgents.length > 0 ? `${Math.round((approvedAgents.length / myAgents.length) * 100)}%` : "N/A"}
               </p>
               <p className="text-xs text-muted-foreground">{approvedAgents.length} approved out of {myAgents.length} assigned</p>
             </div>
           </div>
 
-          <div className="rounded-xl border bg-card p-5 shadow-sm space-y-3">
-            <h3 className="font-semibold text-foreground text-sm">Agent Activity Breakdown</h3>
-            <div className="divide-y divide-border rounded-lg border">
-              {approvedAgents.map((agent) => {
-                const count = beneficiaries.filter((b) => b.agent_id === agent.id).length;
-                return (
-                  <div key={agent.id} className="p-3.5 flex items-center justify-between text-sm">
-                    <div>
-                      <p className="font-semibold text-foreground">{agent.full_name}</p>
-                      <p className="text-xs text-muted-foreground">{agent.agency_name} · {agent.district}</p>
-                    </div>
-                    <div className="text-right">
-                      <p className="font-bold text-primary">{count} Citizens</p>
-                      <p className="text-[11px] text-muted-foreground">Registered</p>
-                    </div>
-                  </div>
-                );
-              })}
+          <div className="rounded-xl border bg-card shadow-sm overflow-hidden">
+            <div className="p-4 border-b bg-muted/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="font-semibold text-foreground text-sm flex items-center gap-2">
+                  <TrendingUp className="h-4 w-4 text-emerald-600" />
+                  Agent Performance Leaderboard
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  Citizen registration throughput and activity breakdown by agent
+                </p>
+              </div>
+              <Badge variant="outline" className="text-xs self-start sm:self-auto">
+                {approvedAgents.length} Active Agents
+              </Badge>
             </div>
+
+            {approvedAgents.length === 0 ? (
+              <div className="p-12 text-center text-muted-foreground text-sm space-y-2">
+                <Users className="h-8 w-8 mx-auto text-muted-foreground/50" />
+                <p className="font-medium text-foreground">No approved agents yet</p>
+                <p className="text-xs">Once agents are approved and begin registering citizens, their performance metrics will appear here.</p>
+              </div>
+            ) : (
+              <div className="divide-y divide-border">
+                {approvedAgents
+                  .map((agent) => {
+                    const count = beneficiaries.filter((b) => b.agent_id === agent.id).length;
+                    return { agent, count };
+                  })
+                  .sort((a, b) => b.count - a.count)
+                  .map(({ agent, count }, idx) => {
+                    const maxCount = Math.max(
+                      1,
+                      ...approvedAgents.map((a) => beneficiaries.filter((b) => b.agent_id === a.id).length)
+                    );
+                    const pct = Math.round((count / maxCount) * 100);
+
+                    return (
+                      <div key={agent.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-muted/20 transition-colors">
+                        <div className="flex items-center gap-3">
+                          <div className={`h-8 w-8 rounded-full flex items-center justify-center font-bold text-xs ${
+                            idx === 0
+                              ? "bg-amber-100 text-amber-800 border border-amber-300"
+                              : idx === 1
+                              ? "bg-slate-200 text-slate-800 border border-slate-300"
+                              : idx === 2
+                              ? "bg-orange-100 text-orange-800 border border-orange-300"
+                              : "bg-muted text-muted-foreground"
+                          }`}>
+                            #{idx + 1}
+                          </div>
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold text-sm text-foreground">{agent.full_name}</span>
+                              <Badge variant="outline" className="text-[10px] py-0 px-1.5 h-4">
+                                {agent.district}
+                              </Badge>
+                            </div>
+                            <p className="text-xs text-muted-foreground">
+                              {agent.agency_name} · {agent.email}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-4 sm:w-64">
+                          <div className="flex-1 space-y-1">
+                            <div className="flex justify-between text-xs">
+                              <span className="text-muted-foreground">Relative output</span>
+                              <span className="font-semibold text-foreground">{count} citizens</span>
+                            </div>
+                            <Progress value={pct} className="h-1.5" />
+                          </div>
+                          <Badge className="bg-primary/10 text-primary border-primary/20 shrink-0">
+                            {count} Reg.
+                          </Badge>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
           </div>
         </div>
       )}
+
+      {/* TAB 6: REPORTS & ANALYTICS */}
+      {activeTab === "reports" && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="rounded-xl border bg-card p-5 shadow-sm space-y-1">
+              <span className="text-xs font-semibold uppercase text-muted-foreground">Total Beneficiaries</span>
+              <p className="text-3xl font-bold text-foreground">{beneficiaries.length}</p>
+              <p className="text-xs text-muted-foreground">Enrolled by certified agents</p>
+            </div>
+            <div className="rounded-xl border bg-card p-5 shadow-sm space-y-1">
+              <span className="text-xs font-semibold uppercase text-muted-foreground">Districts Covered</span>
+              <p className="text-3xl font-bold text-emerald-600">{districtCounts.length}</p>
+              <p className="text-xs text-muted-foreground">Operational geographical coverage</p>
+            </div>
+            <div className="rounded-xl border bg-card p-5 shadow-sm space-y-1">
+              <span className="text-xs font-semibold uppercase text-muted-foreground">Social Categories</span>
+              <p className="text-3xl font-bold text-blue-600">{Object.keys(categoryCounts).length}</p>
+              <p className="text-xs text-muted-foreground">Demographic groups assisted</p>
+            </div>
+            <div className="rounded-xl border bg-card p-5 shadow-sm space-y-1">
+              <span className="text-xs font-semibold uppercase text-muted-foreground">Eligibility Checks</span>
+              <p className="text-3xl font-bold text-purple-600">{eligibilityChecksCount}</p>
+              <p className="text-xs text-muted-foreground">Schemes evaluated for citizens</p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+            {/* Category Breakdown */}
+            <div className="rounded-xl border bg-card p-5 shadow-sm space-y-4">
+              <h3 className="font-semibold text-foreground text-sm flex items-center gap-2">
+                <Users className="h-4 w-4 text-primary" />
+                Category Distribution
+              </h3>
+              <div className="space-y-3">
+                {Object.entries(categoryCounts).map(([cat, count]) => {
+                  const pct = beneficiaries.length > 0 ? Math.round((count / beneficiaries.length) * 100) : 0;
+                  return (
+                    <div key={cat} className="space-y-1 text-xs">
+                      <div className="flex justify-between font-medium">
+                        <span>{cat}</span>
+                        <span>{count} ({pct}%)</span>
+                      </div>
+                      <Progress value={pct} className="h-2" />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Gender Breakdown */}
+            <div className="rounded-xl border bg-card p-5 shadow-sm space-y-4">
+              <h3 className="font-semibold text-foreground text-sm flex items-center gap-2">
+                <UserCheck className="h-4 w-4 text-emerald-600" />
+                Gender Representation
+              </h3>
+              <div className="space-y-3">
+                {Object.entries(genderCounts).map(([gender, count]) => {
+                  const pct = beneficiaries.length > 0 ? Math.round((count / beneficiaries.length) * 100) : 0;
+                  return (
+                    <div key={gender} className="space-y-1 text-xs">
+                      <div className="flex justify-between font-medium">
+                        <span>{gender}</span>
+                        <span>{count} ({pct}%)</span>
+                      </div>
+                      <Progress value={pct} className="h-2" />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Area Breakdown */}
+            <div className="rounded-xl border bg-card p-5 shadow-sm space-y-4">
+              <h3 className="font-semibold text-foreground text-sm flex items-center gap-2">
+                <Building2 className="h-4 w-4 text-indigo-600" />
+                Area Demographics
+              </h3>
+              <div className="space-y-3">
+                {Object.entries(areaCounts).map(([area, count]) => {
+                  const pct = beneficiaries.length > 0 ? Math.round((count / beneficiaries.length) * 100) : 0;
+                  return (
+                    <div key={area} className="space-y-1 text-xs">
+                      <div className="flex justify-between font-medium">
+                        <span>{area}</span>
+                        <span>{count} ({pct}%)</span>
+                      </div>
+                      <Progress value={pct} className="h-2" />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* District Breakdown Table */}
+          <div className="rounded-xl border bg-card shadow-sm overflow-hidden">
+            <div className="p-4 border-b bg-muted/30">
+              <h3 className="font-semibold text-foreground text-sm">District Coverage & Beneficiaries</h3>
+              <p className="text-xs text-muted-foreground">Geographic reach across operational districts</p>
+            </div>
+            {districtCounts.length === 0 ? (
+              <div className="p-8 text-center text-xs text-muted-foreground">
+                No beneficiary data registered to display district breakdown.
+              </div>
+            ) : (
+              <table className="w-full text-left text-sm">
+                <thead className="bg-muted/50 text-xs font-semibold uppercase tracking-wider text-muted-foreground border-b">
+                  <tr>
+                    <th className="px-4 py-3">District</th>
+                    <th className="px-4 py-3">Registered Citizens</th>
+                    <th className="px-4 py-3">Share of Total</th>
+                    <th className="px-4 py-3">Active Agents in District</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {districtCounts.map(([district, count]) => {
+                    const pct = beneficiaries.length > 0 ? Math.round((count / beneficiaries.length) * 100) : 0;
+                    const districtAgents = approvedAgents.filter(
+                      (a) => a.district?.toLowerCase() === district.toLowerCase()
+                    ).length;
+                    return (
+                      <tr key={district} className="hover:bg-muted/30 transition-colors">
+                        <td className="px-4 py-3 font-semibold text-foreground">{district}</td>
+                        <td className="px-4 py-3 text-sm">{count}</td>
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-2 max-w-xs">
+                            <Progress value={pct} className="h-1.5 flex-1" />
+                            <span className="text-xs text-muted-foreground font-medium">{pct}%</span>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 text-xs text-muted-foreground">
+                          {districtAgents > 0 ? `${districtAgents} agents active` : "Cross-district enrollment"}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
+
 
       {/* TAB 6: PROFILE SETTINGS */}
       {activeTab === "profile" && (
@@ -1205,6 +1612,44 @@ function SubAdminDashboard() {
               className="bg-emerald-600 text-white hover:bg-emerald-700"
             >
               {actionBusy ? "Reactivating..." : "Reactivate Agent"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* DELETE AGENT MODAL */}
+      <AlertDialog open={isDeleteOpen} onOpenChange={setIsDeleteOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="flex items-center gap-2 text-destructive">
+              <Trash2 className="h-5 w-5" />
+              Delete Agent Account?
+            </AlertDialogTitle>
+            <AlertDialogDescription className="space-y-3 text-sm">
+              <p>
+                Are you sure you want to delete agent{" "}
+                <span className="font-semibold text-foreground">
+                  {deleteTarget?.full_name}
+                </span>{" "}
+                ({deleteTarget?.email})
+                {deleteTarget?.agency_name ? ` · ${deleteTarget.agency_name}` : ""}?
+              </p>
+              <div className="rounded-lg bg-muted/60 p-3 text-xs text-muted-foreground space-y-1.5 border text-left">
+                <p className="font-semibold text-foreground">Beneficiary & Data Preservation:</p>
+                <p>• The agent's portal login access will be immediately revoked.</p>
+                <p>• All registered citizen beneficiaries, uploaded scheme documents, and eligibility history created by this agent remain strictly preserved.</p>
+                <p>• A permanent audit trail record is logged with your timestamp.</p>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteBusy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={handleConfirmDelete}
+              disabled={deleteBusy}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {deleteBusy ? "Deleting Agent..." : "Confirm & Delete Agent"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

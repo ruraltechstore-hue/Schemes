@@ -43,7 +43,15 @@ export default function App() {
           <Route path="/dashboard" element={<Dashboard />} />
           <Route path="/admin" element={<Admin />} />
           <Route path="/admin/profile" element={<AdminProfile />} />
-          <Route path="/sub-admin" element={<SubAdminDashboard />} />
+          <Route path="/sub-admin" element={<SubAdminDashboard defaultTab="overview" />} />
+          <Route path="/sub-admin/overview" element={<SubAdminDashboard defaultTab="overview" />} />
+          <Route path="/sub-admin/approvals" element={<SubAdminDashboard defaultTab="approvals" />} />
+          <Route path="/sub-admin/agents" element={<SubAdminDashboard defaultTab="agents" />} />
+          <Route path="/sub-admin/beneficiaries" element={<SubAdminDashboard defaultTab="beneficiaries" />} />
+          <Route path="/sub-admin/performance" element={<SubAdminDashboard defaultTab="performance" />} />
+          <Route path="/sub-admin/reports" element={<SubAdminDashboard defaultTab="reports" />} />
+          <Route path="/sub-admin/profile" element={<SubAdminDashboard defaultTab="profile" />} />
+          <Route path="/sub-admin/settings" element={<SubAdminDashboard defaultTab="profile" />} />
           <Route path="/profile" element={<Profile />} />
           <Route path="/documents" element={<Documents />} />
           <Route path="/eligible" element={<EligibleSchemes />} />

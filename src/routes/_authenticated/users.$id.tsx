@@ -35,6 +35,7 @@ import {
   HelpCircle,
   History,
   FileCheck2,
+  Search,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -43,6 +44,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { SchemeSummaryCard } from "@/components/SchemeSummaryCard";
+import { SchemePagination } from "@/components/SchemePagination";
 import {
   Select,
   SelectContent,
@@ -139,6 +141,27 @@ export default function IndividualUserDetails() {
   );
   const [showHistory, setShowHistory] = useState(false);
 
+  // Search & Category filter states for schemes
+  const [schemeSearch, setSchemeSearch] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState("all");
+
+  // Pagination states
+  const pageParam = searchParams.get("page");
+  const pageSizeParam = searchParams.get("pageSize");
+  const [pageSize, setPageSize] = useState<number>(() => {
+    const ps = parseInt(pageSizeParam || "10", 10);
+    return [10, 20, 30, 50].includes(ps) ? ps : 10;
+  });
+  const [tabPages, setTabPages] = useState<Record<string, number>>(() => {
+    const initPage = Math.max(1, parseInt(pageParam || "1", 10) || 1);
+    const initialTab = tabParam === "needs_info" || tabParam === "ineligible" ? tabParam : "eligible";
+    return {
+      eligible: initialTab === "eligible" ? initPage : 1,
+      needs_info: initialTab === "needs_info" ? initPage : 1,
+      ineligible: initialTab === "ineligible" ? initPage : 1,
+    };
+  });
+
   // Sorting state for eligible schemes: "highest" (default) or "lowest"
   const sortParam = searchParams.get("sort");
   const [sortOrder, setSortOrder] = useState<"highest" | "lowest">(() => {
@@ -155,7 +178,7 @@ export default function IndividualUserDetails() {
     return "highest";
   });
 
-  // Sync activeTab and sortOrder with URL query parameters
+  // Sync activeTab, sortOrder, page, and pageSize with URL query parameters
   useEffect(() => {
     const currentTab = searchParams.get("tab");
     if (currentTab && ["eligible", "needs_info", "ineligible"].includes(currentTab)) {
@@ -167,14 +190,31 @@ export default function IndividualUserDetails() {
     } else if (currentSort === "highest" || currentSort === "desc") {
       setSortOrder("highest");
     }
+    const pageFromUrl = parseInt(searchParams.get("page") || "1", 10);
+    if (!isNaN(pageFromUrl) && pageFromUrl > 0) {
+      const targetTab = currentTab && ["eligible", "needs_info", "ineligible"].includes(currentTab)
+        ? currentTab
+        : activeTab;
+      setTabPages((prev) => ({
+        ...prev,
+        [targetTab]: pageFromUrl,
+      }));
+    }
+    const psFromUrl = parseInt(searchParams.get("pageSize") || "10", 10);
+    if ([10, 20, 30, 50].includes(psFromUrl)) {
+      setPageSize(psFromUrl);
+    }
   }, [searchParams]);
 
   const handleTabChange = (val: string) => {
     setActiveTab(val);
+    // When switching tabs, reset pagination to page 1
+    setTabPages((prev) => ({ ...prev, [val]: 1 }));
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev);
         next.set("tab", val);
+        next.delete("page");
         return next;
       },
       { replace: true }
@@ -183,6 +223,8 @@ export default function IndividualUserDetails() {
 
   const handleSortChange = (val: "highest" | "lowest") => {
     setSortOrder(val);
+    // When changing sorting, reset pagination to page 1
+    setTabPages((prev) => ({ ...prev, eligible: 1 }));
     if (typeof window !== "undefined") {
       try {
         sessionStorage.setItem("eligibility_sort_order", val);
@@ -198,10 +240,56 @@ export default function IndividualUserDetails() {
         } else {
           next.delete("sort");
         }
+        next.delete("page");
         return next;
       },
       { replace: true }
     );
+  };
+
+  const handlePageChange = (newPage: number) => {
+    setTabPages((prev) => ({ ...prev, [activeTab]: newPage }));
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (newPage > 1) {
+          next.set("page", String(newPage));
+        } else {
+          next.delete("page");
+        }
+        return next;
+      },
+      { replace: true }
+    );
+  };
+
+  const handlePageSizeChange = (newPageSize: number) => {
+    setPageSize(newPageSize);
+    // When changing page size, reset pagination to page 1
+    setTabPages((prev) => ({ ...prev, [activeTab]: 1 }));
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (newPageSize !== 10) {
+          next.set("pageSize", String(newPageSize));
+        } else {
+          next.delete("pageSize");
+        }
+        next.delete("page");
+        return next;
+      },
+      { replace: true }
+    );
+  };
+
+  const handleSearchChange = (val: string) => {
+    setSchemeSearch(val);
+    setTabPages((prev) => ({ ...prev, [activeTab]: 1 }));
+  };
+
+  const handleCategoryChange = (val: string) => {
+    setCategoryFilter(val);
+    setTabPages((prev) => ({ ...prev, [activeTab]: 1 }));
   };
 
   // Edit User State
@@ -266,9 +354,53 @@ export default function IndividualUserDetails() {
     [liveMatchResults]
   );
 
-  // Dynamic sorting of eligible schemes by match percentage
+  // Extract all categories available across schemes
+  const availableCategories = useMemo(() => {
+    const set = new Set<string>();
+    schemes.forEach((s) => {
+      if (s.category && s.category.trim()) {
+        set.add(s.category.trim());
+      }
+    });
+    return Array.from(set).sort();
+  }, [schemes]);
+
+  // Filter function for search query and category filter
+  const filterMatch = (m: MatchResult) => {
+    if (schemeSearch.trim()) {
+      const q = schemeSearch.toLowerCase().trim();
+      const matchName = m.scheme.name?.toLowerCase().includes(q);
+      const matchMin = m.scheme.ministry?.toLowerCase().includes(q);
+      const matchCat = m.scheme.category?.toLowerCase().includes(q);
+      const matchDesc = m.scheme.description?.toLowerCase().includes(q);
+      if (!matchName && !matchMin && !matchCat && !matchDesc) {
+        return false;
+      }
+    }
+    if (categoryFilter !== "all") {
+      if (m.scheme.category !== categoryFilter) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const filteredEligibleSchemes = useMemo(
+    () => eligibleSchemes.filter(filterMatch),
+    [eligibleSchemes, schemeSearch, categoryFilter]
+  );
+  const filteredNeedsMoreInfoSchemes = useMemo(
+    () => needsMoreInfoSchemes.filter(filterMatch),
+    [needsMoreInfoSchemes, schemeSearch, categoryFilter]
+  );
+  const filteredIneligibleSchemes = useMemo(
+    () => ineligibleSchemes.filter(filterMatch),
+    [ineligibleSchemes, schemeSearch, categoryFilter]
+  );
+
+  // Dynamic sorting of eligible schemes by match percentage across the complete filtered dataset
   const sortedEligibleSchemes = useMemo(() => {
-    return [...eligibleSchemes].sort((a, b) => {
+    return [...filteredEligibleSchemes].sort((a, b) => {
       const aVal = typeof a.percent === "number" && !isNaN(a.percent) ? a.percent : null;
       const bVal = typeof b.percent === "number" && !isNaN(b.percent) ? b.percent : null;
 
@@ -283,7 +415,26 @@ export default function IndividualUserDetails() {
       // default: highest to lowest
       return bVal - aVal;
     });
-  }, [eligibleSchemes, sortOrder]);
+  }, [filteredEligibleSchemes, sortOrder]);
+
+  // Paginate each tab
+  const eligibleCurrentPage = tabPages.eligible || 1;
+  const eligibleStart = (eligibleCurrentPage - 1) * pageSize;
+  const paginatedEligibleSchemes = useMemo(() => {
+    return sortedEligibleSchemes.slice(eligibleStart, eligibleStart + pageSize);
+  }, [sortedEligibleSchemes, eligibleStart, pageSize]);
+
+  const needsInfoCurrentPage = tabPages.needs_info || 1;
+  const needsInfoStart = (needsInfoCurrentPage - 1) * pageSize;
+  const paginatedNeedsMoreInfoSchemes = useMemo(() => {
+    return filteredNeedsMoreInfoSchemes.slice(needsInfoStart, needsInfoStart + pageSize);
+  }, [filteredNeedsMoreInfoSchemes, needsInfoStart, pageSize]);
+
+  const ineligibleCurrentPage = tabPages.ineligible || 1;
+  const ineligibleStart = (ineligibleCurrentPage - 1) * pageSize;
+  const paginatedIneligibleSchemes = useMemo(() => {
+    return filteredIneligibleSchemes.slice(ineligibleStart, ineligibleStart + pageSize);
+  }, [filteredIneligibleSchemes, ineligibleStart, pageSize]);
 
   if (userLoading) {
     return (
@@ -1203,7 +1354,44 @@ export default function IndividualUserDetails() {
                 )}
               </div>
 
-              <div className="flex items-center gap-2 self-end sm:self-auto ml-auto" data-testid="sort-filter-container">
+              <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto ml-auto" data-testid="sort-filter-container">
+                {/* Search Input */}
+                <div className="relative w-40 sm:w-48">
+                  <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                  <Input
+                    placeholder="Filter schemes..."
+                    value={schemeSearch}
+                    onChange={(e) => handleSearchChange(e.target.value)}
+                    className="h-8 pl-8 text-xs bg-card"
+                    data-testid="scheme-search-input"
+                    aria-label="Filter schemes"
+                  />
+                </div>
+
+                {/* Category Filter */}
+                {availableCategories.length > 0 && (
+                  <Select
+                    value={categoryFilter}
+                    onValueChange={(val) => handleCategoryChange(val)}
+                  >
+                    <SelectTrigger
+                      className="h-8 text-xs w-[130px] bg-card"
+                      data-testid="category-filter-trigger"
+                      aria-label="Filter by scheme category"
+                    >
+                      <SelectValue placeholder="All Categories" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All Categories</SelectItem>
+                      {availableCategories.map((cat) => (
+                        <SelectItem key={cat} value={cat}>
+                          {cat}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+
                 <Label
                   htmlFor="sort-eligibility-select"
                   className="text-xs font-medium text-muted-foreground whitespace-nowrap cursor-pointer"
@@ -1231,7 +1419,7 @@ export default function IndividualUserDetails() {
               </div>
             </div>
 
-            {sortedEligibleSchemes.length === 0 ? (
+            {eligibleSchemes.length === 0 ? (
               <div className="rounded-xl border bg-card p-10 text-center shadow-card">
                 <CheckCircle2 className="mx-auto h-10 w-10 text-muted-foreground/40" />
                 <h3 className="mt-3 text-base font-semibold">No Eligible Schemes Found</h3>
@@ -1239,23 +1427,102 @@ export default function IndividualUserDetails() {
                   Based on the current profile and verified documents, no schemes fully match. Check the "Needs More Information" tab to see if uploading additional certificates unlocks eligibility.
                 </p>
               </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4" data-testid="eligible-schemes-list">
-                {sortedEligibleSchemes.map((res) => (
-                  <SchemeSummaryCard
-                    key={res.scheme.id}
-                    matchResult={res}
-                    userId={effectiveUserId!}
-                    activeTab="eligible"
-                    sort={sortOrder}
-                  />
-                ))}
+            ) : sortedEligibleSchemes.length === 0 ? (
+              <div className="rounded-xl border bg-card p-10 text-center shadow-card" data-testid="empty-filter-state">
+                <Search className="mx-auto h-10 w-10 text-muted-foreground/40" />
+                <h3 className="mt-3 text-base font-semibold">No Schemes Match Your Filters</h3>
+                <p className="mt-1 text-xs text-muted-foreground max-w-md mx-auto">
+                  No eligible schemes match your current search or category filter. Try clearing filters to view all eligible schemes.
+                </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setSchemeSearch("");
+                    setCategoryFilter("all");
+                    setTabPages((prev) => ({ ...prev, eligible: 1 }));
+                  }}
+                  className="mt-4 text-xs"
+                >
+                  Clear Filters
+                </Button>
               </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4" data-testid="eligible-schemes-list">
+                  {paginatedEligibleSchemes.map((res) => (
+                    <SchemeSummaryCard
+                      key={res.scheme.id}
+                      matchResult={res}
+                      userId={effectiveUserId!}
+                      activeTab="eligible"
+                      sort={sortOrder}
+                      page={eligibleCurrentPage}
+                      pageSize={pageSize}
+                    />
+                  ))}
+                </div>
+
+                <SchemePagination
+                  currentPage={eligibleCurrentPage}
+                  totalItems={sortedEligibleSchemes.length}
+                  pageSize={pageSize}
+                  onPageChange={handlePageChange}
+                  onPageSizeChange={handlePageSizeChange}
+                  itemName="eligible schemes"
+                />
+              </>
             )}
           </TabsContent>
 
           {/* TAB 2: Needs More Information */}
           <TabsContent value="needs_info" className="space-y-4">
+            {/* Filter Bar */}
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-1">
+              <div className="text-xs text-muted-foreground font-medium">
+                {needsMoreInfoSchemes.length > 0 && (
+                  <span>
+                    Showing {filteredNeedsMoreInfoSchemes.length} of {needsMoreInfoSchemes.length} {needsMoreInfoSchemes.length === 1 ? "scheme" : "schemes"} needing information
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto ml-auto">
+                <div className="relative w-40 sm:w-48">
+                  <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                  <Input
+                    placeholder="Filter schemes..."
+                    value={schemeSearch}
+                    onChange={(e) => handleSearchChange(e.target.value)}
+                    className="h-8 pl-8 text-xs bg-card"
+                    aria-label="Filter schemes needing info"
+                  />
+                </div>
+
+                {availableCategories.length > 0 && (
+                  <Select
+                    value={categoryFilter}
+                    onValueChange={(val) => handleCategoryChange(val)}
+                  >
+                    <SelectTrigger
+                      className="h-8 text-xs w-[130px] bg-card"
+                      aria-label="Filter by scheme category"
+                    >
+                      <SelectValue placeholder="All Categories" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All Categories</SelectItem>
+                      {availableCategories.map((cat) => (
+                        <SelectItem key={cat} value={cat}>
+                          {cat}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              </div>
+            </div>
+
             {needsMoreInfoSchemes.length === 0 ? (
               <div className="rounded-xl border bg-card p-10 text-center shadow-card">
                 <CheckCircle2 className="mx-auto h-10 w-10 text-emerald-500/50" />
@@ -1264,22 +1531,101 @@ export default function IndividualUserDetails() {
                   All platform schemes have been decisively categorized as either fully eligible or ineligible based on complete user data.
                 </p>
               </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4" data-testid="needs-info-schemes-list">
-                {needsMoreInfoSchemes.map((res) => (
-                  <SchemeSummaryCard
-                    key={res.scheme.id}
-                    matchResult={res}
-                    userId={effectiveUserId!}
-                    activeTab="needs_info"
-                  />
-                ))}
+            ) : filteredNeedsMoreInfoSchemes.length === 0 ? (
+              <div className="rounded-xl border bg-card p-10 text-center shadow-card">
+                <Search className="mx-auto h-10 w-10 text-muted-foreground/40" />
+                <h3 className="mt-3 text-base font-semibold">No Schemes Match Your Filters</h3>
+                <p className="mt-1 text-xs text-muted-foreground max-w-md mx-auto">
+                  No schemes needing verification match your current search or category filter.
+                </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setSchemeSearch("");
+                    setCategoryFilter("all");
+                    setTabPages((prev) => ({ ...prev, needs_info: 1 }));
+                  }}
+                  className="mt-4 text-xs"
+                >
+                  Clear Filters
+                </Button>
               </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4" data-testid="needs-info-schemes-list">
+                  {paginatedNeedsMoreInfoSchemes.map((res) => (
+                    <SchemeSummaryCard
+                      key={res.scheme.id}
+                      matchResult={res}
+                      userId={effectiveUserId!}
+                      activeTab="needs_info"
+                      page={needsInfoCurrentPage}
+                      pageSize={pageSize}
+                    />
+                  ))}
+                </div>
+
+                <SchemePagination
+                  currentPage={needsInfoCurrentPage}
+                  totalItems={filteredNeedsMoreInfoSchemes.length}
+                  pageSize={pageSize}
+                  onPageChange={handlePageChange}
+                  onPageSizeChange={handlePageSizeChange}
+                  itemName="schemes needing info"
+                />
+              </>
             )}
           </TabsContent>
 
           {/* TAB 3: Not Eligible Schemes */}
           <TabsContent value="ineligible" className="space-y-4">
+            {/* Filter Bar */}
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 pb-1">
+              <div className="text-xs text-muted-foreground font-medium">
+                {ineligibleSchemes.length > 0 && (
+                  <span>
+                    Showing {filteredIneligibleSchemes.length} of {ineligibleSchemes.length} disqualified {ineligibleSchemes.length === 1 ? "scheme" : "schemes"}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto ml-auto">
+                <div className="relative w-40 sm:w-48">
+                  <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted-foreground" />
+                  <Input
+                    placeholder="Filter schemes..."
+                    value={schemeSearch}
+                    onChange={(e) => handleSearchChange(e.target.value)}
+                    className="h-8 pl-8 text-xs bg-card"
+                    aria-label="Filter disqualified schemes"
+                  />
+                </div>
+
+                {availableCategories.length > 0 && (
+                  <Select
+                    value={categoryFilter}
+                    onValueChange={(val) => handleCategoryChange(val)}
+                  >
+                    <SelectTrigger
+                      className="h-8 text-xs w-[130px] bg-card"
+                      aria-label="Filter by scheme category"
+                    >
+                      <SelectValue placeholder="All Categories" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All Categories</SelectItem>
+                      {availableCategories.map((cat) => (
+                        <SelectItem key={cat} value={cat}>
+                          {cat}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              </div>
+            </div>
+
             {ineligibleSchemes.length === 0 ? (
               <div className="rounded-xl border bg-card p-10 text-center shadow-card">
                 <CheckCircle2 className="mx-auto h-10 w-10 text-emerald-500/50" />
@@ -1288,17 +1634,50 @@ export default function IndividualUserDetails() {
                   The applicant has not been disqualified by mandatory restriction criteria.
                 </p>
               </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4" data-testid="ineligible-schemes-list">
-                {ineligibleSchemes.map((res) => (
-                  <SchemeSummaryCard
-                    key={res.scheme.id}
-                    matchResult={res}
-                    userId={effectiveUserId!}
-                    activeTab="ineligible"
-                  />
-                ))}
+            ) : filteredIneligibleSchemes.length === 0 ? (
+              <div className="rounded-xl border bg-card p-10 text-center shadow-card">
+                <Search className="mx-auto h-10 w-10 text-muted-foreground/40" />
+                <h3 className="mt-3 text-base font-semibold">No Schemes Match Your Filters</h3>
+                <p className="mt-1 text-xs text-muted-foreground max-w-md mx-auto">
+                  No disqualified schemes match your current search or category filter.
+                </p>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    setSchemeSearch("");
+                    setCategoryFilter("all");
+                    setTabPages((prev) => ({ ...prev, ineligible: 1 }));
+                  }}
+                  className="mt-4 text-xs"
+                >
+                  Clear Filters
+                </Button>
               </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4" data-testid="ineligible-schemes-list">
+                  {paginatedIneligibleSchemes.map((res) => (
+                    <SchemeSummaryCard
+                      key={res.scheme.id}
+                      matchResult={res}
+                      userId={effectiveUserId!}
+                      activeTab="ineligible"
+                      page={ineligibleCurrentPage}
+                      pageSize={pageSize}
+                    />
+                  ))}
+                </div>
+
+                <SchemePagination
+                  currentPage={ineligibleCurrentPage}
+                  totalItems={filteredIneligibleSchemes.length}
+                  pageSize={pageSize}
+                  onPageChange={handlePageChange}
+                  onPageSizeChange={handlePageSizeChange}
+                  itemName="disqualified schemes"
+                />
+              </>
             )}
           </TabsContent>
         </Tabs>

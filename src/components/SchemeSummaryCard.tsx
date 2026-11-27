@@ -10,6 +10,8 @@ export interface SchemeSummaryCardProps {
   activeTab?: string;
   from?: string;
   sort?: string;
+  page?: number;
+  pageSize?: number;
 }
 
 export function SchemeSummaryCard({
@@ -18,15 +20,19 @@ export function SchemeSummaryCard({
   activeTab = "eligible",
   from,
   sort,
+  page,
+  pageSize,
 }: SchemeSummaryCardProps) {
   const navigate = useNavigate();
   const { scheme, percent, status } = matchResult;
 
-  // Build target URL preserving active tab, sort order and origin
+  // Build target URL preserving active tab, sort order, pagination and origin
   const queryParams = new URLSearchParams();
   if (activeTab && activeTab !== "eligible") queryParams.set("tab", activeTab);
   if (from) queryParams.set("from", from);
   if (sort && sort !== "highest") queryParams.set("sort", sort);
+  if (page && page > 1) queryParams.set("page", String(page));
+  if (pageSize && pageSize !== 10) queryParams.set("pageSize", String(pageSize));
   const queryString = queryParams.toString();
   const schemeDetailUrl = `/agent/users/${userId}/schemes/${scheme.id}${queryString ? `?${queryString}` : ""}`;
 
