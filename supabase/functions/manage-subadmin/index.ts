@@ -168,6 +168,132 @@ serve(async (req: Request) => {
       );
     }
 
+    if (action === "main_admin_delete_agent") {
+      const { agentId } = body;
+      if (!agentId) {
+        return new Response(
+          JSON.stringify({ error: "Missing agentId" }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      const { data: agent, error: agentFetchError } = await supabaseAdmin
+        .from("agent_profiles")
+        .select("id, sub_admin_id, full_name, email, status")
+        .eq("id", agentId)
+        .maybeSingle();
+
+      if (agentFetchError || !agent) {
+        return new Response(
+          JSON.stringify({ error: "Agent not found" }),
+          { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      // Soft-delete agent (strictly preserves beneficiaries, documents & eligibility history)
+      await supabaseAdmin
+        .from("agent_profiles")
+        .update({
+          status: "deleted",
+          is_active: false,
+          deleted_at: new Date().toISOString(),
+          deleted_by: caller.id,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", agentId);
+
+      try {
+        await supabaseAdmin.auth.admin.updateUserById(agentId, {
+          ban_duration: "876000h",
+        });
+      } catch {
+        // ignore if already banned
+      }
+
+      await supabaseAdmin.from("user_roles").delete().eq("user_id", agentId).eq("role", "agent");
+
+      await supabaseAdmin.from("agent_approval_history").insert({
+        agent_id: agentId,
+        sub_admin_id: agent.sub_admin_id,
+        action: "deleted",
+        previous_status: agent.status || "pending",
+        new_status: "deleted",
+        reason: "Agent account deleted by Main Administrator",
+        actioned_by: caller.id,
+      });
+
+      return new Response(
+        JSON.stringify({
+          success: true,
+          message: `Agent ${agent.full_name} (${agent.email}) has been moved to Deleted. All related data remains preserved.`,
+        }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    if (action === "permanent_delete_agent") {
+      const { agentId } = body;
+      if (!agentId) {
+        return new Response(
+          JSON.stringify({ error: "Missing agentId" }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      const { data: agent, error: agentFetchError } = await supabaseAdmin
+        .from("agent_profiles")
+        .select("id, full_name, email, status")
+        .eq("id", agentId)
+        .maybeSingle();
+
+      if (agentFetchError || !agent) {
+        return new Response(
+          JSON.stringify({ error: "Agent not found" }),
+          { status: 404, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      if (agent.status !== "deleted") {
+        return new Response(
+          JSON.stringify({ error: "Agent must be in Deleted status before permanent deletion." }),
+          { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      const [{ count: benCount }, { count: docCount }, { count: histCount }, { count: matchCount }] = await Promise.all([
+        supabaseAdmin.from("managed_users").select("*", { count: "exact", head: true }).eq("agent_id", agentId),
+        supabaseAdmin.from("documents").select("*", { count: "exact", head: true }).or(`agent_id.eq.${agentId},user_id.eq.${agentId}`),
+        supabaseAdmin.from("eligibility_check_history").select("*", { count: "exact", head: true }).eq("agent_id", agentId),
+        supabaseAdmin.from("user_scheme_matches").select("*", { count: "exact", head: true }).eq("agent_id", agentId),
+      ]);
+
+      if ((benCount || 0) + (docCount || 0) + (histCount || 0) + (matchCount || 0) > 0) {
+        return new Response(
+          JSON.stringify({
+            error: `Permanent deletion blocked to preserve historical data: this agent has ${benCount || 0} beneficiary record(s), ${docCount || 0} document(s), and ${(histCount || 0) + (matchCount || 0)} eligibility record(s).`,
+          }),
+          { status: 409, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+
+      await supabaseAdmin.from("agent_profiles").delete().eq("id", agentId);
+      await supabaseAdmin.from("profiles").delete().eq("id", agentId);
+      await supabaseAdmin.from("user_roles").delete().eq("user_id", agentId);
+      try {
+        await supabaseAdmin.auth.admin.deleteUser(agentId);
+      } catch {
+        // ignore
+      }
+
+      return new Response(
+        JSON.stringify({
+          success: true,
+          message: `Agent ${agent.full_name} (${agent.email}) permanently deleted.`,
+        }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
     if (action === "delete_subadmin") {
       const { subAdminId, reassignToSubAdminId } = body;
       if (!subAdminId) {

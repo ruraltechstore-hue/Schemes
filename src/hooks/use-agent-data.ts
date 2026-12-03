@@ -341,7 +341,15 @@ export function useActiveSubAdmins() {
           console.warn("Error fetching active sub-admins:", res.error);
           return [];
         }
-        return (res?.data || []).filter((s: any) => s.is_active && !s.is_deleted);
+        return (res?.data || []).filter(
+          (s: any) =>
+            s &&
+            s.id &&
+            s.is_active === true &&
+            !s.is_deleted &&
+            (!s.status || String(s.status).toLowerCase() === "active") &&
+            (!s.role || String(s.role).toLowerCase() === "sub_admin")
+        );
       } catch (err) {
         console.warn("Failed to fetch active sub-admins:", err);
         return [];

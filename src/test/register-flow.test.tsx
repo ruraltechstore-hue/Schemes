@@ -17,9 +17,53 @@ vi.mock("../integrations/supabase/client", () => ({
       setSession: vi.fn().mockResolvedValue({ data: { session: null }, error: null }),
       resend: vi.fn().mockResolvedValue({ data: {}, error: null }),
     },
-    from: vi.fn(() => ({
-      upsert: vi.fn().mockResolvedValue({ error: null }),
-    })),
+    from: vi.fn((table?: string) => {
+      if (table === "sub_admin_profiles") {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockImplementation((col: string) => {
+              if (col === "is_active") {
+                return {
+                  order: vi.fn().mockResolvedValue({
+                    data: [
+                      {
+                        id: "subadmin-test-1",
+                        full_name: "Test Sub-Admin",
+                        email: "subadmin@test.org",
+                        organization_name: "Test Partner Org",
+                        designation: "Regional Director",
+                        is_active: true,
+                        is_deleted: false,
+                      },
+                    ],
+                    error: null,
+                  }),
+                };
+              }
+              return {
+                maybeSingle: vi.fn().mockResolvedValue({
+                  data: {
+                    id: "subadmin-test-1",
+                    full_name: "Test Sub-Admin",
+                    email: "subadmin@test.org",
+                    organization_name: "Test Partner Org",
+                    designation: "Regional Director",
+                    is_active: true,
+                    is_deleted: false,
+                  },
+                  error: null,
+                }),
+              };
+            }),
+          }),
+        };
+      }
+      return {
+        upsert: vi.fn().mockResolvedValue({ error: null }),
+        insert: vi.fn().mockResolvedValue({ error: null }),
+      };
+    }),
+    rpc: vi.fn().mockResolvedValue({ data: null, error: null }),
   },
 }));
 
@@ -122,7 +166,12 @@ describe("Register Component & OTP Verification Flow", () => {
       </MemoryRouter>
     );
 
-    // Fill all fields
+    // Wait for Sub-Admins to load & fill all fields
+    await waitFor(() => {
+      expect(screen.getByText(/Test Partner Org/i)).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText(/Sub-Admin/i), { target: { value: "subadmin-test-1" } });
+
     fireEvent.change(screen.getByLabelText(/Full name/i), { target: { value: "Priya Sharma" } });
     fireEvent.change(screen.getByLabelText(/Email address/i), { target: { value: "priya@example.com" } });
     fireEvent.change(screen.getByLabelText(/Mobile number/i), { target: { value: "9876543210" } });
@@ -165,6 +214,11 @@ describe("Register Component & OTP Verification Flow", () => {
       </MemoryRouter>
     );
 
+    await waitFor(() => {
+      expect(screen.getByText(/Test Partner Org/i)).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText(/Sub-Admin/i), { target: { value: "subadmin-test-1" } });
+
     fireEvent.change(screen.getByLabelText(/Full name/i), { target: { value: "Aman Verma" } });
     fireEvent.change(screen.getByLabelText(/Email address/i), { target: { value: "aman@example.com" } });
     fireEvent.change(screen.getByLabelText(/Mobile number/i), { target: { value: "9123456789" } });
@@ -206,6 +260,11 @@ describe("Register Component & OTP Verification Flow", () => {
       </MemoryRouter>
     );
 
+    await waitFor(() => {
+      expect(screen.getByText(/Test Partner Org/i)).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText(/Sub-Admin/i), { target: { value: "subadmin-test-1" } });
+
     fireEvent.change(screen.getByLabelText(/Full name/i), { target: { value: "Existing User" } });
     fireEvent.change(screen.getByLabelText(/Email address/i), { target: { value: "user@test.com" } });
     fireEvent.change(screen.getByLabelText(/Mobile number/i), { target: { value: "9876543210" } });
@@ -236,6 +295,11 @@ describe("Register Component & OTP Verification Flow", () => {
         <Register />
       </MemoryRouter>
     );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Test Partner Org/i)).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText(/Sub-Admin/i), { target: { value: "subadmin-test-1" } });
 
     fireEvent.change(screen.getByLabelText(/Full name/i), { target: { value: "Test User" } });
     fireEvent.change(screen.getByLabelText(/Email address/i), { target: { value: "new@example.com" } });
@@ -281,6 +345,11 @@ describe("Register Component & OTP Verification Flow", () => {
         <Register />
       </MemoryRouter>
     );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Test Partner Org/i)).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText(/Sub-Admin/i), { target: { value: "subadmin-test-1" } });
 
     fireEvent.change(screen.getByLabelText(/Full name/i), { target: { value: "Test User" } });
     fireEvent.change(screen.getByLabelText(/Email address/i), { target: { value: "user@example.com" } });

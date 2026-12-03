@@ -1006,4 +1006,310 @@ describe("Agent OTP Deduplication & Sub-Admin Approval Routing", () => {
       expect(mockNotificationsInsert).toHaveBeenCalledTimes(1);
     });
   });
+
+  // =========================================================================
+  // SCENARIO 10: Excludes deactivated, suspended, deleted, Main Admin, and Agent accounts
+  // =========================================================================
+  it("Scenario 10: excludes deactivated, suspended, deleted, Main Admin, and Agent accounts and shows newly created active Sub-Admins", async () => {
+    const activeSubAdmin = {
+      id: "sub-active-1",
+      full_name: "Active SubAdmin",
+      email: "active@org.org",
+      organization_name: "Active Org",
+      designation: "Director",
+      is_active: true,
+      is_deleted: false,
+    };
+    const deactivatedSubAdmin = {
+      id: "sub-deactivated",
+      full_name: "Deactivated SubAdmin",
+      email: "deactivated@org.org",
+      organization_name: "Deactivated Org",
+      designation: "Lead",
+      is_active: false,
+      is_deleted: false,
+    };
+    const deletedSubAdmin = {
+      id: "sub-deleted",
+      full_name: "Deleted SubAdmin",
+      email: "deleted@org.org",
+      organization_name: "Deleted Org",
+      designation: "Lead",
+      is_active: true,
+      is_deleted: true,
+    };
+    const suspendedSubAdmin = {
+      id: "sub-suspended",
+      full_name: "Suspended SubAdmin",
+      email: "suspended@org.org",
+      organization_name: "Suspended Org",
+      designation: "Lead",
+      is_active: true,
+      is_deleted: false,
+      status: "suspended",
+    };
+    const mainAdminAccount = {
+      id: "main-admin-id",
+      full_name: "Platform Main Admin",
+      email: "admin@org.org",
+      organization_name: "Main Admin Org",
+      is_active: true,
+      role: "admin",
+    };
+    const agentAccount = {
+      id: "agent-acct-id",
+      full_name: "Regular Agent Account",
+      email: "agent@org.org",
+      organization_name: "Regular Agent Org",
+      is_active: true,
+      role: "agent",
+    };
+    const newlyCreatedSubAdmin = {
+      id: "sub-new-2",
+      full_name: "Newly Created SubAdmin",
+      email: "newsub@org.org",
+      organization_name: "Newly Created Org",
+      designation: "Coordinator",
+      is_active: true,
+      is_deleted: false,
+    };
+
+    let fetchCount = 0;
+    (supabase.from as any).mockImplementation((table: string) => {
+      if (table === "sub_admin_profiles") {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({
+              order: vi.fn().mockImplementation(async () => {
+                fetchCount += 1;
+                if (fetchCount === 1) {
+                  return {
+                    data: [
+                      activeSubAdmin,
+                      deactivatedSubAdmin,
+                      deletedSubAdmin,
+                      suspendedSubAdmin,
+                      mainAdminAccount,
+                      agentAccount,
+                    ],
+                    error: null,
+                  };
+                }
+                return {
+                  data: [activeSubAdmin, newlyCreatedSubAdmin],
+                  error: null,
+                };
+              }),
+            }),
+          }),
+        };
+      }
+      return { upsert: vi.fn().mockResolvedValue({ error: null }) };
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/register"]}>
+          <Register />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Active Org — Active SubAdmin/i)).toBeInTheDocument();
+    });
+
+    expect(screen.queryByText(/Deactivated Org/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Deleted Org/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Suspended Org/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Main Admin Org/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Regular Agent Org/i)).not.toBeInTheDocument();
+
+    // Simulate window focus to refresh Sub-Admin list automatically
+    fireEvent(window, new Event("focus"));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Newly Created Org — Newly Created SubAdmin/i)).toBeInTheDocument();
+    });
+  });
+
+  // =========================================================================
+  // SCENARIO 11: Mandatory Sub-Admin selection & blocks inactive Sub-Admin on OTP verify
+  // =========================================================================
+  it("Scenario 11: enforces mandatory Sub-Admin selection and rejects approval if Sub-Admin becomes inactive before OTP verification", async () => {
+    vi.spyOn(otpClient, "sendOtpRequest").mockResolvedValue({
+      success: true,
+      message: "Verification code sent to your email",
+      cooldownSeconds: 60,
+      expiresInSeconds: 300,
+    });
+    vi.spyOn(otpClient, "verifyOtpRequest").mockResolvedValue({
+      success: true,
+      message: "Email verified successfully!",
+    });
+
+    let isSubAdminStillActive = true;
+    const mockNotificationsInsert = vi.fn().mockResolvedValue({ error: null });
+
+    (supabase.from as any).mockImplementation((table: string) => {
+      if (table === "sub_admin_profiles") {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockImplementation((col: string) => {
+              if (col === "is_active") {
+                return {
+                  order: vi.fn().mockResolvedValue({
+                    data: [mockSubAdminSamrik],
+                    error: null,
+                  }),
+                };
+              }
+              return {
+                maybeSingle: vi.fn().mockResolvedValue({
+                  data: { ...mockSubAdminSamrik, is_active: isSubAdminStillActive },
+                  error: null,
+                }),
+              };
+            }),
+          }),
+        };
+      }
+      if (table === "notifications") {
+        return { insert: mockNotificationsInsert };
+      }
+      return { upsert: vi.fn().mockResolvedValue({ error: null }) };
+    });
+
+    (supabase.auth.signUp as any).mockResolvedValue({
+      data: {
+        user: { id: "agent-inactive-check", email: "agent.check@test.com", identities: [{ id: "id-11" }] },
+      },
+      error: null,
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/register"]}>
+          <Register />
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(new RegExp(mockSubAdminSamrik.organization_name, "i"))).toBeInTheDocument();
+    });
+
+    // Try submitting without selecting a Sub-Admin
+    fireEvent.change(screen.getByLabelText(/Full name/i), { target: { value: "Rina Patel" } });
+    fireEvent.change(screen.getByLabelText(/Email address/i), { target: { value: "agent.check@test.com" } });
+    fireEvent.change(screen.getByLabelText(/Mobile number/i), { target: { value: "9876543215" } });
+    fireEvent.change(screen.getByTestId("reg-state"), { target: { value: "Gujarat" } });
+    fireEvent.change(screen.getByLabelText(/District/i), { target: { value: "Ahmedabad" } });
+    fireEvent.change(screen.getByLabelText(/^Password/i), { target: { value: "RinaPass#123" } });
+    fireEvent.change(screen.getByLabelText(/Confirm Pass/i), { target: { value: "RinaPass#123" } });
+
+    fireEvent.click(screen.getByRole("button", { name: /Create Account/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Please select your Sub-Admin/i)).toBeInTheDocument();
+    });
+
+    // Select valid Sub-Admin and proceed to OTP
+    fireEvent.change(screen.getByTestId("reg-sub-admin"), { target: { value: mockSubAdminSamrik.id } });
+    fireEvent.click(screen.getByRole("button", { name: /Create Account/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Verify Your Email")).toBeInTheDocument();
+    });
+
+    // Simulate Sub-Admin getting deactivated before OTP verification completes
+    isSubAdminStillActive = false;
+
+    const otpInput = document.querySelector("input") as HTMLInputElement;
+    fireEvent.change(otpInput, { target: { value: "123456" } });
+    fireEvent.click(screen.getByRole("button", { name: /Verify OTP/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/The selected Sub-Admin is no longer active/i)).toBeInTheDocument();
+      expect(mockNotificationsInsert).not.toHaveBeenCalled();
+    });
+  });
+
+  // =========================================================================
+  // SCENARIO 12: Other Sub-Admins do NOT see approval requests assigned to a different Sub-Admin
+  // =========================================================================
+  it("Scenario 12: other Sub-Admins do NOT see or receive approval requests assigned to Samrik", async () => {
+    const samrikOnlyAgent = {
+      id: "agent-samrik-only",
+      full_name: "Kavita Nair",
+      email: "agent.samrik@test.com",
+      mobile: "9876543211",
+      agency_name: "Kavita Seva Kendra",
+      state: "Kerala",
+      district: "Kochi",
+      status: "pending",
+      email_verified: true,
+      sub_admin_id: mockSubAdminSamrik.id,
+      created_at: new Date().toISOString(),
+    };
+
+    // Logged in as Navogiz Sub-Admin
+    (supabase.auth.getUser as any).mockResolvedValue({
+      data: { user: { id: mockSubAdminNavogiz.id, email: mockSubAdminNavogiz.email } },
+      error: null,
+    });
+
+    (supabase.from as any).mockImplementation((table: string) => {
+      if (table === "user_roles") {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockResolvedValue({ data: [{ role: "sub_admin" }], error: null }),
+          }),
+        };
+      }
+      if (table === "sub_admin_profiles") {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockReturnValue({
+              maybeSingle: vi.fn().mockResolvedValue({ data: mockSubAdminNavogiz, error: null }),
+            }),
+          }),
+        };
+      }
+      if (table === "agent_profiles") {
+        return {
+          select: vi.fn().mockReturnValue({
+            // Even if backend somehow returned Samrik's agent, SubAdminDashboard scopes strictly to logged-in sub-admin ID
+            eq: vi.fn().mockReturnValue({
+              order: vi.fn().mockResolvedValue({ data: [samrikOnlyAgent], error: null }),
+            }),
+          }),
+        };
+      }
+      const emptyChain: any = {
+        order: vi.fn().mockResolvedValue({ data: [], error: null }),
+      };
+      emptyChain.eq = vi.fn().mockReturnValue(emptyChain);
+      emptyChain.in = vi.fn().mockReturnValue(emptyChain);
+      return {
+        select: vi.fn().mockReturnValue(emptyChain),
+      };
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={["/sub-admin/approvals"]}>
+          <Routes>
+            <Route path="/sub-admin/approvals" element={<SubAdminDashboard defaultTab="approvals" />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/All Caught Up!/i)).toBeInTheDocument();
+    });
+
+    expect(screen.queryByText("Kavita Nair")).not.toBeInTheDocument();
+  });
 });

@@ -639,3 +639,234 @@ export async function deleteAgentBySubAdmin(agentId: string): Promise<{ success:
     throw new Error(err?.message || "Failed to delete agent");
   }
 }
+
+/**
+ * Safely soft-deletes any agent account globally by Main Admin.
+ * Marks status = 'deleted', is_active = false, records deleted_by & deleted_at,
+ * and STRICTLY preserves beneficiaries, documents, eligibility history, and approval logs.
+ */
+export async function deleteAgentByMainAdmin(agentId: string): Promise<{ success: boolean; message: string }> {
+  // 1. Primary Strategy: Main Admin-only RPC delete_agent_by_main_admin
+  try {
+    if (typeof supabase?.rpc === "function") {
+      const { data: rpcData, error: rpcError } = await supabase.rpc(
+        "delete_agent_by_main_admin" as any,
+        { _agent_id: agentId }
+      );
+      if (!rpcError && rpcData) {
+        if (rpcData.success) {
+          return { success: true, message: rpcData.message || "Agent deleted successfully." };
+        } else if (rpcData.error) {
+          throw new Error(rpcData.error);
+        }
+      }
+      if (rpcError && (rpcError.message?.includes("Forbidden") || rpcError.message?.includes("Unauthorized"))) {
+        throw new Error(rpcError.message);
+      }
+    }
+  } catch (err: any) {
+    const msg = err?.message || "";
+    if (msg.includes("Unauthorized") || msg.includes("Forbidden")) {
+      throw err;
+    }
+  }
+
+  // 2. Secondary Strategy: Main Admin Edge Function action
+  try {
+    const { data, error } = await supabase.functions.invoke("manage-subadmin", {
+      body: { action: "main_admin_delete_agent", agentId },
+    });
+
+    if (!error && data?.success) {
+      return { success: true, message: data.message || "Agent deleted successfully." };
+    }
+    if (data?.error) {
+      throw new Error(data.error);
+    }
+  } catch (err: any) {
+    const msg = err?.message || "";
+    if (msg.includes("Unauthorized") || msg.includes("Forbidden") || msg.includes("not found")) {
+      throw err;
+    }
+  }
+
+  // 3. Fallback: Verify Main Admin role explicitly before direct soft-delete
+  const { data: currentUser } = await supabase.auth.getUser();
+  const callerId = currentUser?.user?.id;
+  if (!callerId) {
+    throw new Error("Unauthorized: You must be logged in.");
+  }
+
+  const { data: adminRoles } = await supabase
+    .from("user_roles")
+    .select("role")
+    .eq("user_id", callerId)
+    .eq("role", "admin" as any);
+
+  if (!adminRoles || adminRoles.length === 0) {
+    throw new Error("Forbidden: Only Main Administrator can perform global agent deletion.");
+  }
+
+  const { data: agent } = await supabase
+    .from("agent_profiles")
+    .select("status, sub_admin_id, full_name, email")
+    .eq("id", agentId)
+    .maybeSingle();
+
+  const { error: updateError } = await supabase
+    .from("agent_profiles")
+    .update({
+      status: "deleted",
+      is_active: false,
+      deleted_at: new Date().toISOString(),
+      deleted_by: callerId,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", agentId);
+
+  if (updateError) {
+    throw new Error(updateError.message);
+  }
+
+  try {
+    await supabase.from("agent_approval_history").insert({
+      agent_id: agentId,
+      sub_admin_id: agent?.sub_admin_id || null,
+      action: "deleted",
+      previous_status: agent?.status || "pending",
+      new_status: "deleted",
+      reason: "Agent account deleted by Main Administrator",
+      actioned_by: callerId,
+    });
+  } catch {
+    // ignore audit insert failure if table unavailable
+  }
+
+  try {
+    await supabase
+      .from("user_roles")
+      .delete()
+      .eq("user_id", agentId)
+      .eq("role", "agent" as any);
+  } catch {
+    // ignore
+  }
+
+  return {
+    success: true,
+    message: `Agent ${agent?.full_name || "account"} has been moved to Deleted. All related data remains preserved.`,
+  };
+}
+
+/**
+ * Permanently deletes an already-deleted agent account by Main Admin,
+ * ONLY when no beneficiary, document, or eligibility records are linked.
+ */
+export async function permanentDeleteAgentByMainAdmin(agentId: string): Promise<{ success: boolean; message: string }> {
+  // 1. Primary Strategy: Main Admin-only RPC permanent_delete_agent_by_main_admin
+  try {
+    if (typeof supabase?.rpc === "function") {
+      const { data: rpcData, error: rpcError } = await supabase.rpc(
+        "permanent_delete_agent_by_main_admin" as any,
+        { _agent_id: agentId }
+      );
+      if (!rpcError && rpcData) {
+        if (rpcData.success) {
+          return { success: true, message: rpcData.message || "Agent permanently deleted." };
+        } else if (rpcData.error) {
+          throw new Error(rpcData.error);
+        }
+      }
+      if (rpcError && (rpcError.message?.includes("Forbidden") || rpcError.message?.includes("Unauthorized") || rpcError.message?.includes("blocked"))) {
+        throw new Error(rpcError.message);
+      }
+    }
+  } catch (err: any) {
+    const msg = err?.message || "";
+    if (
+      msg.includes("Unauthorized") ||
+      msg.includes("Forbidden") ||
+      msg.includes("Permanent deletion blocked") ||
+      msg.includes("must be marked as Deleted")
+    ) {
+      throw err;
+    }
+  }
+
+  // 2. Secondary Strategy: Main Admin Edge Function action
+  try {
+    const { data, error } = await supabase.functions.invoke("manage-subadmin", {
+      body: { action: "permanent_delete_agent", agentId },
+    });
+
+    if (!error && data?.success) {
+      return { success: true, message: data.message || "Agent permanently deleted." };
+    }
+    if (data?.error) {
+      throw new Error(data.error);
+    }
+  } catch (err: any) {
+    const msg = err?.message || "";
+    if (
+      msg.includes("Unauthorized") ||
+      msg.includes("Forbidden") ||
+      msg.includes("Permanent deletion blocked") ||
+      msg.includes("Deleted status")
+    ) {
+      throw err;
+    }
+  }
+
+  // 3. Fallback: Verify Main Admin role and zero linked historical records before permanent delete
+  const { data: currentUser } = await supabase.auth.getUser();
+  const callerId = currentUser?.user?.id;
+  if (!callerId) {
+    throw new Error("Unauthorized: You must be logged in.");
+  }
+
+  const { data: adminRoles } = await supabase
+    .from("user_roles")
+    .select("role")
+    .eq("user_id", callerId)
+    .eq("role", "admin" as any);
+
+  if (!adminRoles || adminRoles.length === 0) {
+    throw new Error("Forbidden: Only Main Administrator can permanently delete agents.");
+  }
+
+  const { data: agent } = await supabase
+    .from("agent_profiles")
+    .select("id, full_name, email, status")
+    .eq("id", agentId)
+    .maybeSingle();
+
+  if (!agent) {
+    throw new Error("Agent record not found.");
+  }
+  if (agent.status !== "deleted") {
+    throw new Error("Agent must be marked as Deleted before permanent deletion.");
+  }
+
+  const [{ count: benCount }, { count: docCount }, { count: histCount }, { count: matchCount }] = await Promise.all([
+    supabase.from("managed_users").select("*", { count: "exact", head: true }).eq("agent_id", agentId),
+    supabase.from("documents").select("*", { count: "exact", head: true }).or(`agent_id.eq.${agentId},user_id.eq.${agentId}`),
+    supabase.from("eligibility_check_history").select("*", { count: "exact", head: true }).eq("agent_id", agentId),
+    supabase.from("user_scheme_matches").select("*", { count: "exact", head: true }).eq("agent_id", agentId),
+  ]);
+
+  if ((benCount || 0) + (docCount || 0) + (histCount || 0) + (matchCount || 0) > 0) {
+    throw new Error(
+      `Permanent deletion blocked to preserve historical data: this agent has ${benCount || 0} beneficiary record(s), ${docCount || 0} document(s), and ${(histCount || 0) + (matchCount || 0)} eligibility record(s).`
+    );
+  }
+
+  const { error: delError } = await supabase.from("agent_profiles").delete().eq("id", agentId);
+  if (delError) {
+    throw new Error(delError.message);
+  }
+
+  return {
+    success: true,
+    message: `Agent ${agent.full_name} (${agent.email}) permanently deleted.`,
+  };
+}

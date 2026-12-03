@@ -1,4 +1,4 @@
-import { useState, useMemo } from "react";
+import { useState, useMemo, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -20,6 +20,7 @@ import {
   RotateCw,
   ArrowRightLeft,
   Filter,
+  Trash2,
 } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -54,6 +55,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useUser } from "@/hooks/use-app-data";
 import { useAllAgentProfiles, useAllSubAdmins, useActiveSubAdmins } from "@/hooks/use-agent-data";
+import { deleteAgentByMainAdmin, permanentDeleteAgentByMainAdmin } from "@/lib/subadmin-client";
 
 export function AdminAgentManagement({ defaultTab = "pending" }: { defaultTab?: string } = {}) {
 
@@ -95,6 +97,18 @@ export function AdminAgentManagement({ defaultTab = "pending" }: { defaultTab?: 
   // Reactivation Dialog State
   const [isReactivateOpen, setIsReactivateOpen] = useState(false);
   const [reactivateTargetAgent, setReactivateTargetAgent] = useState<any | null>(null);
+
+  // Soft-Delete Dialog State (Pending, Approved, Unassigned, Rejected, Suspended)
+  const [isDeleteOpen, setIsDeleteOpen] = useState(false);
+  const [deleteTargetAgent, setDeleteTargetAgent] = useState<any | null>(null);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const isDeletingRef = useRef(false);
+
+  // Permanent Delete Dialog State (Deleted tab)
+  const [isPermanentDeleteOpen, setIsPermanentDeleteOpen] = useState(false);
+  const [permanentDeleteTargetAgent, setPermanentDeleteTargetAgent] = useState<any | null>(null);
+  const [permanentDeleteBusy, setPermanentDeleteBusy] = useState(false);
+  const isPermanentDeletingRef = useRef(false);
 
   const [busyId, setBusyId] = useState<string | null>(null);
 
@@ -405,6 +419,81 @@ export function AdminAgentManagement({ defaultTab = "pending" }: { defaultTab?: 
     setIsViewOpen(true);
   };
 
+  const openDeleteDialog = (agent: any) => {
+    setDeleteTargetAgent(agent);
+    setIsDeleteOpen(true);
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTargetAgent?.id || isDeletingRef.current || deleteBusy) return;
+    isDeletingRef.current = true;
+    const agentId = deleteTargetAgent.id;
+    setDeleteBusy(true);
+    setBusyId(agentId);
+    try {
+      const res = await deleteAgentByMainAdmin(agentId);
+      toast.success(res.message);
+      setIsDeleteOpen(false);
+      setDeleteTargetAgent(null);
+      if (selectedAgent?.id === agentId) {
+        setSelectedAgent((prev: any) =>
+          prev
+            ? {
+                ...prev,
+                status: "deleted",
+                is_active: false,
+                deleted_at: new Date().toISOString(),
+                deleted_by: currentUser?.id || null,
+              }
+            : null
+        );
+      }
+      qc.invalidateQueries({ queryKey: ["allAgentProfiles"] });
+      qc.invalidateQueries({ queryKey: ["subAdminAgents"] });
+      qc.invalidateQueries({ queryKey: ["subAdminApprovalHistory"] });
+      refetch?.();
+    } catch (err: any) {
+      toast.error("Failed to delete agent: " + (err?.message || "Unknown error"));
+    } finally {
+      setDeleteBusy(false);
+      setBusyId(null);
+      isDeletingRef.current = false;
+    }
+  };
+
+  const openPermanentDeleteDialog = (agent: any) => {
+    setPermanentDeleteTargetAgent(agent);
+    setIsPermanentDeleteOpen(true);
+  };
+
+  const handleConfirmPermanentDelete = async () => {
+    if (!permanentDeleteTargetAgent?.id || isPermanentDeletingRef.current || permanentDeleteBusy) return;
+    isPermanentDeletingRef.current = true;
+    const agentId = permanentDeleteTargetAgent.id;
+    setPermanentDeleteBusy(true);
+    setBusyId(agentId);
+    try {
+      const res = await permanentDeleteAgentByMainAdmin(agentId);
+      toast.success(res.message);
+      setIsPermanentDeleteOpen(false);
+      setPermanentDeleteTargetAgent(null);
+      if (selectedAgent?.id === agentId) {
+        setSelectedAgent(null);
+        setIsViewOpen(false);
+      }
+      qc.invalidateQueries({ queryKey: ["allAgentProfiles"] });
+      qc.invalidateQueries({ queryKey: ["subAdminAgents"] });
+      qc.invalidateQueries({ queryKey: ["subAdminApprovalHistory"] });
+      refetch?.();
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to permanently delete agent");
+    } finally {
+      setPermanentDeleteBusy(false);
+      setBusyId(null);
+      isPermanentDeletingRef.current = false;
+    }
+  };
+
   const getStatusBadge = (status: string) => {
     switch (status) {
       case "pending":
@@ -533,6 +622,7 @@ export function AdminAgentManagement({ defaultTab = "pending" }: { defaultTab?: 
             onApprove={openApproveDialog}
             onReject={openRejectDialog}
             onReassign={openReassignDialog}
+            onDelete={openDeleteDialog}
             subAdminMap={subAdminMap}
             busyId={busyId}
             getStatusBadge={getStatusBadge}
@@ -548,6 +638,7 @@ export function AdminAgentManagement({ defaultTab = "pending" }: { defaultTab?: 
             onView={openViewModal}
             onSuspend={openSuspendDialog}
             onReassign={openReassignDialog}
+            onDelete={openDeleteDialog}
             subAdminMap={subAdminMap}
             busyId={busyId}
             getStatusBadge={getStatusBadge}
@@ -571,6 +662,7 @@ export function AdminAgentManagement({ defaultTab = "pending" }: { defaultTab?: 
             isLoading={isLoading}
             onView={openViewModal}
             onReassign={openReassignDialog}
+            onDelete={openDeleteDialog}
             subAdminMap={subAdminMap}
             busyId={busyId}
             getStatusBadge={getStatusBadge}
@@ -586,6 +678,7 @@ export function AdminAgentManagement({ defaultTab = "pending" }: { defaultTab?: 
             onView={openViewModal}
             onApprove={openApproveDialog}
             onReassign={openReassignDialog}
+            onDelete={openDeleteDialog}
             subAdminMap={subAdminMap}
             busyId={busyId}
             getStatusBadge={getStatusBadge}
@@ -601,6 +694,7 @@ export function AdminAgentManagement({ defaultTab = "pending" }: { defaultTab?: 
             onView={openViewModal}
             onReactivate={openReactivateDialog}
             onReassign={openReassignDialog}
+            onDelete={openDeleteDialog}
             subAdminMap={subAdminMap}
             busyId={busyId}
             getStatusBadge={getStatusBadge}
@@ -609,12 +703,22 @@ export function AdminAgentManagement({ defaultTab = "pending" }: { defaultTab?: 
 
         {/* Tab 5: Deleted Agents (Full visibility for Main Admin) */}
         <TabsContent value="deleted" className="mt-4">
+          <div className="mb-3.5 p-3 rounded-lg bg-muted/50 border text-xs text-muted-foreground flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <span className="font-semibold text-foreground">Deleted Agents Archive:</span>{" "}
+              Deleted agents cannot log in, while all their beneficiaries, uploaded documents, eligibility history, and approval audit logs remain preserved. Permanent deletion is only permitted when no linked records exist.
+            </div>
+            <Badge variant="outline" className="bg-background text-xs shrink-0">
+              {deletedAgents.length} Deleted
+            </Badge>
+          </div>
           <AgentTable
             agents={filterAgents(deletedAgents)}
             status="deleted"
             isLoading={isLoading}
             onView={openViewModal}
             onReassign={openReassignDialog}
+            onPermanentDelete={openPermanentDeleteDialog}
             subAdminMap={subAdminMap}
             busyId={busyId}
             getStatusBadge={getStatusBadge}
@@ -702,8 +806,48 @@ export function AdminAgentManagement({ defaultTab = "pending" }: { defaultTab?: 
                 </div>
               )}
 
+              {selectedAgent.status === "deleted" && (
+                <div className="rounded-md border border-red-200 bg-red-50/60 p-3 text-xs space-y-1">
+                  <span className="font-semibold text-red-800 flex items-center gap-1">
+                    <Trash2 className="h-3.5 w-3.5" /> Deletion Audit Record:
+                  </span>
+                  <p className="text-muted-foreground">
+                    Deleted on:{" "}
+                    {selectedAgent.deleted_at
+                      ? new Date(selectedAgent.deleted_at).toLocaleString("en-IN")
+                      : "Recorded"}
+                  </p>
+                  {selectedAgent.deleted_by && (
+                    <p className="text-muted-foreground font-mono text-[11px]">
+                      Deleted by ID: {selectedAgent.deleted_by}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {/* Direct Actions Inside Modal */}
               <div className="pt-2 flex flex-wrap gap-2 justify-end border-t">
+                {selectedAgent.status !== "deleted" ? (
+                  <Button
+                    variant="outline"
+                    className="text-destructive hover:bg-destructive/10 border-destructive/30 mr-auto"
+                    disabled={busyId === selectedAgent.id}
+                    onClick={() => openDeleteDialog(selectedAgent)}
+                  >
+                    <Trash2 className="h-4 w-4 mr-1.5" />
+                    Delete Agent
+                  </Button>
+                ) : (
+                  <Button
+                    variant="outline"
+                    className="text-destructive hover:bg-destructive/10 border-destructive/30 mr-auto"
+                    disabled={busyId === selectedAgent.id}
+                    onClick={() => openPermanentDeleteDialog(selectedAgent)}
+                  >
+                    <Trash2 className="h-4 w-4 mr-1.5" />
+                    Permanent Delete
+                  </Button>
+                )}
                 {selectedAgent.status === "pending" && (
                   <>
                     <Button
@@ -967,6 +1111,116 @@ export function AdminAgentManagement({ defaultTab = "pending" }: { defaultTab?: 
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {/* Main Admin Global Soft-Delete Confirmation Modal */}
+      <AlertDialog open={isDeleteOpen} onOpenChange={(open) => { if (!deleteBusy) setIsDeleteOpen(open); }}>
+        <AlertDialogContent data-testid="main-admin-delete-agent-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="flex items-center gap-2 text-destructive">
+              <Trash2 className="h-5 w-5" />
+              Delete Agent Account?
+            </AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-3 text-sm text-muted-foreground">
+                <div className="rounded-lg border bg-muted/40 p-3 text-xs space-y-1">
+                  <p>
+                    <span className="text-muted-foreground">Full Name:</span>{" "}
+                    <strong className="text-foreground">{deleteTargetAgent?.full_name}</strong>
+                  </p>
+                  <p>
+                    <span className="text-muted-foreground">Email:</span>{" "}
+                    <strong className="text-foreground">{deleteTargetAgent?.email}</strong>
+                  </p>
+                  <p>
+                    <span className="text-muted-foreground">Current Status:</span>{" "}
+                    <strong className="text-foreground capitalize">{deleteTargetAgent?.status}</strong>
+                  </p>
+                </div>
+                <p>
+                  This action will remove the agent from the active agent management lists, revoke their portal access, and move their record to the <b>Deleted</b> tab.
+                </p>
+                <div className="rounded-lg border bg-emerald-50/70 border-emerald-200 p-3 text-xs text-emerald-950 space-y-1">
+                  <p className="font-semibold text-emerald-900">Historical Data Preservation:</p>
+                  <p>• Beneficiary profiles, uploaded documents, and scheme eligibility results remain preserved.</p>
+                  <p>• Eligibility history, approval/rejection history, and audit logs remain intact with deletion metadata.</p>
+                </div>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteBusy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              disabled={deleteBusy}
+              onClick={(e) => {
+                e.preventDefault();
+                handleConfirmDelete();
+              }}
+              data-testid="confirm-main-admin-delete-agent-btn"
+            >
+              {deleteBusy ? "Deleting Agent..." : "Confirm Delete Agent"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Main Admin Permanent Delete Confirmation Modal (Deleted Tab Only) */}
+      <AlertDialog
+        open={isPermanentDeleteOpen}
+        onOpenChange={(open) => {
+          if (!permanentDeleteBusy) setIsPermanentDeleteOpen(open);
+        }}
+      >
+        <AlertDialogContent data-testid="main-admin-permanent-delete-agent-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle className="flex items-center gap-2 text-destructive">
+              <AlertTriangle className="h-5 w-5" />
+              Permanently Delete Agent Record?
+            </AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-3 text-sm text-muted-foreground">
+                <div className="rounded-lg border bg-muted/40 p-3 text-xs space-y-1">
+                  <p>
+                    <span className="text-muted-foreground">Full Name:</span>{" "}
+                    <strong className="text-foreground">{permanentDeleteTargetAgent?.full_name}</strong>
+                  </p>
+                  <p>
+                    <span className="text-muted-foreground">Email:</span>{" "}
+                    <strong className="text-foreground">{permanentDeleteTargetAgent?.email}</strong>
+                  </p>
+                  <p>
+                    <span className="text-muted-foreground">Current Status:</span>{" "}
+                    <strong className="text-destructive capitalize">{permanentDeleteTargetAgent?.status}</strong>
+                  </p>
+                </div>
+                <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive space-y-1.5">
+                  <p className="font-semibold">Permanent Deletion Warning:</p>
+                  <p>
+                    This action cannot be undone and permanently removes the agent profile and authentication record.
+                  </p>
+                  <p>
+                    To safeguard historical records, permanent deletion is only permitted when no beneficiary profiles, uploaded documents, or eligibility records are associated with this agent.
+                  </p>
+                </div>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={permanentDeleteBusy}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              disabled={permanentDeleteBusy}
+              onClick={(e) => {
+                e.preventDefault();
+                handleConfirmPermanentDelete();
+              }}
+              data-testid="confirm-permanent-delete-agent-btn"
+            >
+              {permanentDeleteBusy ? "Deleting Permanently..." : "Confirm Permanent Delete"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
@@ -981,6 +1235,8 @@ function AgentTable({
   onSuspend,
   onReactivate,
   onReassign,
+  onDelete,
+  onPermanentDelete,
   subAdminMap,
   busyId,
   getStatusBadge,
@@ -994,6 +1250,8 @@ function AgentTable({
   onSuspend?: (id: string) => void;
   onReactivate?: (id: string) => void;
   onReassign?: (agent: any) => void;
+  onDelete?: (agent: any) => void;
+  onPermanentDelete?: (agent: any) => void;
   subAdminMap?: Map<string, any>;
   busyId: string | null;
   getStatusBadge: (status: string) => React.ReactNode;
@@ -1167,6 +1425,36 @@ function AgentTable({
                         >
                           <CheckCircle className="h-3.5 w-3.5" />
                           Approve
+                        </Button>
+                      )}
+
+                      {onDelete && agent.status !== "deleted" && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-8 px-2 text-destructive hover:bg-destructive/10 border-destructive/30 gap-1"
+                          disabled={busyId === agent.id}
+                          onClick={() => onDelete(agent)}
+                          data-testid={`delete-agent-btn-${agent.id}`}
+                          title="Delete Agent"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Delete
+                        </Button>
+                      )}
+
+                      {onPermanentDelete && agent.status === "deleted" && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-8 px-2 text-destructive hover:bg-destructive/10 border-destructive/30 gap-1"
+                          disabled={busyId === agent.id}
+                          onClick={() => onPermanentDelete(agent)}
+                          data-testid={`permanent-delete-agent-btn-${agent.id}`}
+                          title="Permanently Delete Agent"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Permanent Delete
                         </Button>
                       )}
                     </div>

@@ -180,9 +180,11 @@ describe("Dynamic Sub-Admin Management and Approval Routing System", () => {
       </QueryClientProvider>
     );
 
-    // Verify warning message is displayed
+    // Verify exact required warning message is displayed
     await waitFor(() => {
-      expect(screen.getByText(/No active Sub-Admin is currently available/i)).toBeInTheDocument();
+      expect(
+        screen.getByText("No active Sub-Admins are currently available. Please contact the Main Admin.")
+      ).toBeInTheDocument();
     });
 
     // Submit button should be disabled

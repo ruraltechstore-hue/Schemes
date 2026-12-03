@@ -49,6 +49,41 @@ vi.mock("@/components/ui/select", () => ({
 describe("Agent Registration & Approval Workflow – Strict OTP Verification", () => {
   let queryClient: QueryClient;
 
+  const mockActiveSubAdmin = {
+    id: "subadmin-test-1",
+    full_name: "Test SubAdmin",
+    email: "subadmin@test.org",
+    organization_name: "Test Partner Org",
+    designation: "Director",
+    is_active: true,
+    is_deleted: false,
+  };
+
+  const setupFromMock = (mockUpsert: any) => {
+    (supabase.from as any).mockImplementation((table?: string) => {
+      if (table === "sub_admin_profiles") {
+        return {
+          select: vi.fn().mockReturnValue({
+            eq: vi.fn().mockImplementation((col: string) => {
+              if (col === "is_active") {
+                return {
+                  order: vi.fn().mockResolvedValue({ data: [mockActiveSubAdmin], error: null }),
+                };
+              }
+              return {
+                maybeSingle: vi.fn().mockResolvedValue({ data: mockActiveSubAdmin, error: null }),
+              };
+            }),
+          }),
+        };
+      }
+      return {
+        upsert: mockUpsert,
+        insert: vi.fn().mockResolvedValue({ error: null }),
+      };
+    });
+  };
+
   beforeEach(() => {
     vi.clearAllMocks();
     queryClient = new QueryClient({
@@ -59,9 +94,7 @@ describe("Agent Registration & Approval Workflow – Strict OTP Verification", (
   // Scenario 1: Agent enters registration details -> OTP is sent; no Admin request
   it("Scenario 1: Agent enters registration details -> OTP is sent, unverified account created, no Admin approval request", async () => {
     const mockUpsert = vi.fn().mockResolvedValue({ error: null });
-    (supabase.from as any).mockReturnValue({
-      upsert: mockUpsert,
-    });
+    setupFromMock(mockUpsert);
 
     (supabase.auth.signUp as any).mockResolvedValue({
       data: { user: { id: "agent-123", email: "agent@agency.org" } },
@@ -93,6 +126,10 @@ describe("Agent Registration & Approval Workflow – Strict OTP Verification", (
     expect(screen.getByLabelText(/Confirm/i)).toBeInTheDocument();
 
     // Fill the registration form
+    await waitFor(() => {
+      expect(screen.getByText(/Test Partner Org/i)).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText(/Sub-Admin/i), { target: { value: mockActiveSubAdmin.id } });
     fireEvent.change(screen.getByLabelText(/Full name/i), { target: { value: "Suresh Sharma" } });
     fireEvent.change(screen.getByLabelText(/Email address/i), { target: { value: "suresh@kendra.org" } });
     fireEvent.change(screen.getByLabelText(/Mobile number/i), { target: { value: "9876543210" } });
@@ -133,9 +170,7 @@ describe("Agent Registration & Approval Workflow – Strict OTP Verification", (
   // Scenario 2: Agent enters incorrect OTP -> Verification fails; no Admin request
   it("Scenario 2: Agent enters incorrect OTP -> Verification fails, remains on OTP screen, no Admin request created", async () => {
     const mockUpsert = vi.fn().mockResolvedValue({ error: null });
-    (supabase.from as any).mockReturnValue({
-      upsert: mockUpsert,
-    });
+    setupFromMock(mockUpsert);
 
     (supabase.auth.signUp as any).mockResolvedValue({
       data: { user: { id: "agent-123", email: "agent@agency.org" } },
@@ -160,6 +195,14 @@ describe("Agent Registration & Approval Workflow – Strict OTP Verification", (
     );
 
     // Fill form and submit to reach OTP screen
+    await waitFor(() => {
+      expect(screen.getByText(/Test Partner Org/i)).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText(/Sub-Admin/i), { target: { value: mockActiveSubAdmin.id } });
+    await waitFor(() => {
+      expect(screen.getByText(/Test Partner Org/i)).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText(/Sub-Admin/i), { target: { value: mockActiveSubAdmin.id } });
     fireEvent.change(screen.getByLabelText(/Full name/i), { target: { value: "Suresh Sharma" } });
     fireEvent.change(screen.getByLabelText(/Email address/i), { target: { value: "suresh@kendra.org" } });
     fireEvent.change(screen.getByLabelText(/Mobile number/i), { target: { value: "9876543210" } });
@@ -198,6 +241,7 @@ describe("Agent Registration & Approval Workflow – Strict OTP Verification", (
 
   // Scenario 3: Agent enters expired OTP -> Verification fails; no Admin request
   it("Scenario 3: Agent enters expired OTP -> Verification fails, remains on OTP screen, no Admin request", async () => {
+    setupFromMock(vi.fn().mockResolvedValue({ error: null }));
     (supabase.auth.signUp as any).mockResolvedValue({
       data: { user: { id: "agent-123", email: "agent@agency.org" } },
       error: null,
@@ -220,6 +264,10 @@ describe("Agent Registration & Approval Workflow – Strict OTP Verification", (
       </MemoryRouter>
     );
 
+    await waitFor(() => {
+      expect(screen.getByText(/Test Partner Org/i)).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText(/Sub-Admin/i), { target: { value: mockActiveSubAdmin.id } });
     fireEvent.change(screen.getByLabelText(/Full name/i), { target: { value: "Suresh Sharma" } });
     fireEvent.change(screen.getByLabelText(/Email address/i), { target: { value: "suresh@kendra.org" } });
     fireEvent.change(screen.getByLabelText(/Mobile number/i), { target: { value: "9876543210" } });
@@ -295,9 +343,7 @@ describe("Agent Registration & Approval Workflow – Strict OTP Verification", (
   // Scenario 5: Agent successfully verifies OTP -> Pending approval request is created, Admin notified, exact message displayed
   it("Scenario 5: Agent successfully verifies OTP -> Pending approval request created with exact required success message", async () => {
     const mockUpsert = vi.fn().mockResolvedValue({ error: null });
-    (supabase.from as any).mockReturnValue({
-      upsert: mockUpsert,
-    });
+    setupFromMock(mockUpsert);
 
     (supabase.auth.signUp as any).mockResolvedValue({
       data: { user: { id: "agent-123", email: "suresh@kendra.org" } },
@@ -329,6 +375,10 @@ describe("Agent Registration & Approval Workflow – Strict OTP Verification", (
       </MemoryRouter>
     );
 
+    await waitFor(() => {
+      expect(screen.getByText(/Test Partner Org/i)).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText(/Sub-Admin/i), { target: { value: mockActiveSubAdmin.id } });
     fireEvent.change(screen.getByLabelText(/Full name/i), { target: { value: "Suresh Sharma" } });
     fireEvent.change(screen.getByLabelText(/Email address/i), { target: { value: "suresh@kendra.org" } });
     fireEvent.change(screen.getByLabelText(/Mobile number/i), { target: { value: "9876543210" } });
@@ -376,9 +426,7 @@ describe("Agent Registration & Approval Workflow – Strict OTP Verification", (
   // Scenario 6: Agent verifies OTP multiple times -> Only one approval request exists (idempotent)
   it("Scenario 6: Agent verifies OTP multiple times -> Handles repeated verification safely and idempotently", async () => {
     const mockUpsert = vi.fn().mockResolvedValue({ error: null });
-    (supabase.from as any).mockReturnValue({
-      upsert: mockUpsert,
-    });
+    setupFromMock(mockUpsert);
 
     (supabase.auth.signUp as any).mockResolvedValue({
       data: { user: { id: "agent-123", email: "suresh@kendra.org" } },
@@ -402,6 +450,10 @@ describe("Agent Registration & Approval Workflow – Strict OTP Verification", (
       </MemoryRouter>
     );
 
+    await waitFor(() => {
+      expect(screen.getByText(/Test Partner Org/i)).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText(/Sub-Admin/i), { target: { value: mockActiveSubAdmin.id } });
     fireEvent.change(screen.getByLabelText(/Full name/i), { target: { value: "Suresh Sharma" } });
     fireEvent.change(screen.getByLabelText(/Email address/i), { target: { value: "suresh@kendra.org" } });
     fireEvent.change(screen.getByLabelText(/Mobile number/i), { target: { value: "9876543210" } });
@@ -501,6 +553,7 @@ describe("Agent Registration & Approval Workflow – Strict OTP Verification", (
         full_name: "Rajesh Kumar",
         status: "approved",
         email_verified: true,
+        sub_admin_id: mockActiveSubAdmin.id,
       } as any,
       isLoading: false,
       refetch: vi.fn(),

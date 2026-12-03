@@ -241,12 +241,16 @@ export default function SubAdminDashboard({ defaultTab }: { defaultTab?: SubAdmi
     }
   }, [subAdminProfile]);
 
-  // Derived counts
-  const pendingAgents = useMemo(() => myAgents.filter((a) => a.status === "pending" && a.email_verified !== false), [myAgents]);
-  const approvedAgents = useMemo(() => myAgents.filter((a) => a.status === "approved"), [myAgents]);
-  const suspendedAgents = useMemo(() => myAgents.filter((a) => a.status === "suspended"), [myAgents]);
-  const rejectedAgents = useMemo(() => myAgents.filter((a) => a.status === "rejected"), [myAgents]);
-  const activeMyAgents = useMemo(() => myAgents.filter((a) => a.status !== "deleted"), [myAgents]);
+  // Derived counts (strictly scoped to agents assigned to this Sub-Admin)
+  const scopedAgents = useMemo(
+    () => (user?.id ? myAgents.filter((a) => a.sub_admin_id === user.id) : myAgents),
+    [myAgents, user?.id]
+  );
+  const pendingAgents = useMemo(() => scopedAgents.filter((a) => a.status === "pending" && a.email_verified !== false), [scopedAgents]);
+  const approvedAgents = useMemo(() => scopedAgents.filter((a) => a.status === "approved"), [scopedAgents]);
+  const suspendedAgents = useMemo(() => scopedAgents.filter((a) => a.status === "suspended"), [scopedAgents]);
+  const rejectedAgents = useMemo(() => scopedAgents.filter((a) => a.status === "rejected"), [scopedAgents]);
+  const activeMyAgents = useMemo(() => scopedAgents.filter((a) => a.status !== "deleted"), [scopedAgents]);
 
   // Agent Map for lookup
   const agentMap = useMemo(() => new Map(myAgents.map((a) => [a.id, a])), [myAgents]);

@@ -40,21 +40,42 @@ function Register() {
   const navigate = useNavigate();
   const [activeSubAdmins, setActiveSubAdmins] = useState<any[]>([]);
   const [subAdminsLoading, setSubAdminsLoading] = useState(true);
+  const [submittedSubAdminId, setSubmittedSubAdminId] = useState<string | null>(null);
 
   useEffect(() => {
     let isMounted = true;
     async function loadActiveSubAdmins() {
       try {
-        if (typeof supabase?.from !== "function") return;
+        if (typeof supabase?.from !== "function") {
+          if (isMounted) setSubAdminsLoading(false);
+          return;
+        }
         const fromRes = supabase.from("sub_admin_profiles");
-        if (typeof fromRes?.select !== "function") return;
+        if (typeof fromRes?.select !== "function") {
+          if (isMounted) setSubAdminsLoading(false);
+          return;
+        }
         const query = fromRes.select("id, full_name, email, organization_name, designation, avatar_url, is_active, is_deleted");
         const filtered = typeof query?.eq === "function" ? query.eq("is_active", true) : query;
         const ordered = typeof filtered?.order === "function" ? filtered.order("organization_name", { ascending: true }) : filtered;
         const { data, error } = await ordered;
         if (!error && Array.isArray(data) && isMounted) {
-          const validSubAdmins = data.filter((s: any) => s.is_active && !s.is_deleted);
+          const validSubAdmins = data.filter(
+            (s: any) =>
+              s &&
+              s.id &&
+              s.is_active === true &&
+              !s.is_deleted &&
+              (!s.status || String(s.status).toLowerCase() === "active") &&
+              (!s.role || String(s.role).toLowerCase() === "sub_admin")
+          );
           setActiveSubAdmins(validSubAdmins);
+          setF((prev) => {
+            if (prev.subAdminId && !validSubAdmins.some((s: any) => s.id === prev.subAdminId)) {
+              return { ...prev, subAdminId: "" };
+            }
+            return prev;
+          });
         }
         if (isMounted) setSubAdminsLoading(false);
       } catch {
@@ -62,8 +83,40 @@ function Register() {
       }
     }
     loadActiveSubAdmins();
+
+    const handleFocus = () => {
+      loadActiveSubAdmins();
+    };
+    window.addEventListener("focus", handleFocus);
+
+    let channel: any = null;
+    try {
+      if (typeof supabase?.channel === "function") {
+        channel = supabase
+          .channel("register-active-subadmins")
+          .on(
+            "postgres_changes",
+            { event: "*", schema: "public", table: "sub_admin_profiles" },
+            () => {
+              loadActiveSubAdmins();
+            }
+          )
+          .subscribe();
+      }
+    } catch {
+      // ignore if realtime unavailable in environment
+    }
+
     return () => {
       isMounted = false;
+      window.removeEventListener("focus", handleFocus);
+      try {
+        if (channel && typeof supabase?.removeChannel === "function") {
+          supabase.removeChannel(channel);
+        }
+      } catch {
+        // ignore
+      }
     };
   }, []);
 
@@ -159,19 +212,20 @@ function Register() {
       return;
     }
     if (activeSubAdmins.length === 0) {
-      toast.error("No active Sub-Admin is currently available. Please contact the administrator before registering.");
-      setErrorMessage("No active Sub-Admin is currently available. Please contact the administrator before registering.");
+      toast.error("No active Sub-Admins are currently available. Please contact the Main Admin.");
+      setErrorMessage("No active Sub-Admins are currently available. Please contact the Main Admin.");
       isSubmittingRef.current = false;
       return;
     }
-    if (!f.subAdminId) {
+    const targetSubAdminId = submittedSubAdminId || f.subAdminId;
+    if (!targetSubAdminId) {
       toast.error("Please select your Sub-Admin / Organization");
       setErrorMessage("Please select your Sub-Admin / Organization to route your registration.");
       isSubmittingRef.current = false;
       return;
     }
 
-    const selectedSubAdmin = activeSubAdmins.find((s) => s.id === f.subAdminId);
+    const selectedSubAdmin = activeSubAdmins.find((s) => s.id === targetSubAdminId);
     if (!selectedSubAdmin) {
       toast.error("The selected Sub-Admin is not active or valid. Please choose an active Sub-Admin.");
       setErrorMessage("The selected Sub-Admin is not active. Please choose an active Sub-Admin.");
@@ -234,7 +288,7 @@ function Register() {
             district: f.district.trim(),
             role: "agent",
             is_agent: true,
-            sub_admin_id: f.subAdminId,
+            sub_admin_id: targetSubAdminId,
           },
         },
       });
@@ -312,12 +366,15 @@ function Register() {
           district: f.district.trim(),
           status: "unverified",
           email_verified: false,
-          sub_admin_id: f.subAdminId,
+          sub_admin_id: targetSubAdminId,
           updated_at: new Date().toISOString(),
         });
       } catch (err) {
         console.warn("Could not pre-register unverified agent profile:", err);
       }
+
+      // Lock the assigned Sub-Admin once registration is submitted
+      setSubmittedSubAdminId(targetSubAdminId);
 
       // 2. Dispatch exactly ONE OTP email via Resend API
       const res = await sendOtpRequest(email, name);
@@ -425,18 +482,27 @@ function Register() {
       }
 
       // Verify selected Sub-Admin exists and is active before creating the approval request
+      const targetSubAdminId = submittedSubAdminId || f.subAdminId;
       let subAdminCheck: any = null;
-      if (f.subAdminId) {
+      if (targetSubAdminId) {
         const { data: sap } = await supabase
           .from("sub_admin_profiles")
-          .select("id, is_active, full_name, organization_name, email")
-          .eq("id", f.subAdminId)
+          .select("id, is_active, is_deleted, full_name, organization_name, email")
+          .eq("id", targetSubAdminId)
           .maybeSingle();
 
-        if (!sap || sap.is_active !== true) {
+        const isValidActive =
+          sap &&
+          sap.is_active === true &&
+          !sap.is_deleted &&
+          (!sap.status || String(sap.status).toLowerCase() === "active") &&
+          (!sap.role || String(sap.role).toLowerCase() === "sub_admin");
+
+        if (!isValidActive) {
           const subAdminErrMsg = "The selected Sub-Admin is no longer active. Please return to the registration form and select another active Sub-Admin.";
           setErrorMessage(subAdminErrMsg);
           toast.error(subAdminErrMsg);
+          setSubmittedSubAdminId(null);
           setStep("form");
           setVerifying(false);
           isVerifyingRef.current = false;
@@ -577,22 +643,60 @@ function Register() {
           status: "pending",
           email_verified: true,
           otp_verified_at: new Date().toISOString(),
-          sub_admin_id: f.subAdminId,
+          sub_admin_id: targetSubAdminId,
           updated_at: new Date().toISOString(),
         });
 
-        // Trigger secure RPC to ensure server-side verification status
+        // Trigger secure RPC to validate Sub-Admin on the backend, ensure server-side verification status,
+        // and notify ONLY the selected Sub-Admin
+        let rpcNotified = false;
         try {
-          await supabase.rpc("complete_agent_email_verification", { _user_id: authUser.id });
-        } catch {
+          if (typeof supabase?.rpc === "function") {
+            let rpcRes = await supabase.rpc("complete_agent_email_verification", {
+              _user_id: authUser.id,
+              _sub_admin_id: targetSubAdminId,
+            });
+            // Fallback to single-argument RPC if remote DB has older signature
+            if (rpcRes?.error && (rpcRes.error as any)?.code === "PGRST202") {
+              rpcRes = await supabase.rpc("complete_agent_email_verification", {
+                _user_id: authUser.id,
+              });
+            }
+            if (rpcRes?.error) {
+              const errMsg = rpcRes.error.message || "";
+              if (
+                errMsg.includes("Sub-Admin") ||
+                errMsg.includes("inactive") ||
+                errMsg.includes("modify")
+              ) {
+                throw new Error(errMsg);
+              }
+            }
+            if ((rpcRes?.data as any)?.notified === true) {
+              rpcNotified = true;
+            }
+          }
+        } catch (rpcErr: any) {
+          const msg = rpcErr?.message || "";
+          if (
+            msg.includes("Sub-Admin") ||
+            msg.includes("inactive") ||
+            msg.includes("modify")
+          ) {
+            setErrorMessage(msg);
+            toast.error(msg);
+            setVerifying(false);
+            isVerifyingRef.current = false;
+            return;
+          }
           // Fallback if RPC is not yet applied in remote schema
         }
 
-        // Notify the exact selected Sub-Admin through in-app notifications
-        if (f.subAdminId) {
+        // Notify ONLY the exact selected Sub-Admin through in-app notifications if RPC didn't handle it
+        if (targetSubAdminId && !rpcNotified) {
           try {
             await supabase.from("notifications").insert({
-              user_id: f.subAdminId,
+              user_id: targetSubAdminId,
               title: "New Agent Approval Request",
               message: `${f.name.trim()} (${f.agencyName?.trim() || "Agent Partner"}) has registered under ${subAdminCheck.organization_name} and requested approval.`,
               type: "agent_approval",
@@ -601,7 +705,7 @@ function Register() {
                 agent_name: f.name.trim(),
                 email,
                 mobile: f.mobile.trim(),
-                sub_admin_id: f.subAdminId,
+                sub_admin_id: targetSubAdminId,
                 organization_name: subAdminCheck.organization_name,
               },
             });
@@ -610,7 +714,7 @@ function Register() {
           }
         }
 
-        // Send approval notification email to assigned Sub-Admin and Main Admin
+        // Send approval notification email to assigned Sub-Admin
         await notifyAdminApprovalRequest({
           id: authUser.id,
           fullName: f.name.trim(),
@@ -620,7 +724,7 @@ function Register() {
           address: f.address?.trim() || `${f.district.trim()}, ${f.state}`,
           state: f.state,
           district: f.district.trim(),
-          subAdminId: f.subAdminId,
+          subAdminId: targetSubAdminId,
           subAdminName: subAdminCheck.full_name,
           subAdminEmail: subAdminCheck.email,
           organizationName: subAdminCheck.organization_name,
@@ -668,6 +772,15 @@ function Register() {
             <p><span className="text-muted-foreground">Full Name:</span> <span className="font-semibold">{f.name}</span></p>
             <p><span className="text-muted-foreground">Email:</span> <span className="font-semibold">{f.email}</span></p>
             <p><span className="text-muted-foreground">Agency / Organization:</span> <span className="font-semibold">{f.agencyName || `${f.name}'s Agency`}</span></p>
+            {(() => {
+              const assigned = activeSubAdmins.find((s) => s.id === (submittedSubAdminId || f.subAdminId));
+              return assigned ? (
+                <p>
+                  <span className="text-muted-foreground">Assigned Sub-Admin:</span>{" "}
+                  <span className="font-semibold">{assigned.organization_name} — {assigned.full_name}</span>
+                </p>
+              ) : null;
+            })()}
             <p><span className="text-muted-foreground">Status:</span> <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-medium bg-amber-100 text-amber-800">Pending Admin Approval</span></p>
           </div>
           <p className="mt-4 text-xs text-muted-foreground">
@@ -903,12 +1016,16 @@ function Register() {
           </Label>
           <Select
             id="reg-sub-admin"
-            value={f.subAdminId}
-            onValueChange={(v) => setF({ ...f, subAdminId: v })}
-            disabled={subAdminsLoading || activeSubAdmins.length === 0}
+            value={submittedSubAdminId || f.subAdminId}
+            onValueChange={(v) => {
+              if (!submittedSubAdminId) {
+                setF({ ...f, subAdminId: v });
+              }
+            }}
+            disabled={subAdminsLoading || activeSubAdmins.length === 0 || !!submittedSubAdminId}
           >
             <SelectTrigger id="reg-sub-admin" aria-label="Select Your Sub-Admin">
-              <SelectValue placeholder={subAdminsLoading ? "Loading Sub-Admins..." : "Select organization / Sub-Admin"} />
+              <SelectValue placeholder={subAdminsLoading ? "Loading Sub-Admins..." : "Select active Sub-Admin"} />
             </SelectTrigger>
             <SelectContent>
               {activeSubAdmins.map((s) => (
@@ -919,12 +1036,14 @@ function Register() {
             </SelectContent>
           </Select>
           <p className="mt-1 text-[11px] text-muted-foreground">
-            Select the Sub-Admin / Organization responsible for reviewing and approving your agent registration.
+            {submittedSubAdminId
+              ? "Your assigned Sub-Admin is locked for this registration. Only Main Admin can reassign an agent."
+              : "Select the Sub-Admin / Organization responsible for reviewing and approving your agent registration."}
           </p>
           {!subAdminsLoading && activeSubAdmins.length === 0 && (
             <div className="mt-2 rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900 flex items-center gap-2">
               <AlertCircle className="h-4 w-4 text-amber-600 shrink-0" />
-              <span>No active Sub-Admin is currently available. Please contact the administrator before registering.</span>
+              <span>No active Sub-Admins are currently available. Please contact the Main Admin.</span>
             </div>
           )}
         </div>
