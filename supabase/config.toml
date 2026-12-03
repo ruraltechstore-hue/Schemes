@@ -1,1 +1,4 @@
 project_id = "vwzzljeawkerdugpmgvn"
+
+[functions.send-email-otp]
+verify_jwt = false

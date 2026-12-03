@@ -88,7 +88,6 @@ export async function sendEmailOtp(
   }
 
   const sendPromise = (async () => {
-    try {
       const now = Date.now();
       const existing = otpStore.get(email);
 
@@ -299,13 +298,15 @@ Scheme Finder Team`;
           error: errorMsg,
         };
       }
-    } finally {
-      inFlightOtpSends.delete(email);
-    }
   })();
 
-  inFlightOtpSends.set(email, sendPromise);
-  return sendPromise;
+  const trackedPromise = sendPromise.finally(() => {
+    if (inFlightOtpSends.get(email) === trackedPromise) {
+      inFlightOtpSends.delete(email);
+    }
+  });
+  inFlightOtpSends.set(email, trackedPromise);
+  return trackedPromise;
 }
 
 /**
@@ -503,14 +504,10 @@ export async function verifyEmailOtp(
   record.verificationToken = verificationToken;
   record.tokenExpiresAt = now + OTP_CONFIG.TOKEN_EXPIRY_MS;
 
-  // Confirm email in Supabase Auth if confirmation email exists in Resend
-  const confirmResult = await confirmSupabaseUser(email, options?.apiKey);
-
   return {
     success: true,
     message: "Email verified successfully!",
     verificationToken,
-    ...(confirmResult.session ? { session: confirmResult.session } : {}),
   };
 }
 

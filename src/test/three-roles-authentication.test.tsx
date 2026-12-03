@@ -308,6 +308,7 @@ describe("Authentication Workflow - 3 Roles Independent Verification", () => {
             select: vi.fn().mockReturnValue({
               eq: vi.fn().mockReturnValue({
                 order: vi.fn().mockResolvedValue({ data: [activeSubAdmin], error: null }),
+                maybeSingle: vi.fn().mockResolvedValue({ data: activeSubAdmin, error: null }),
               }),
             }),
           };
@@ -385,7 +386,11 @@ describe("Authentication Workflow - 3 Roles Independent Verification", () => {
 
       // OTP client verification was called
       await waitFor(() => {
-        expect(otpClient.verifyOtpRequest).toHaveBeenCalledWith("agent.karan@gmail.com", "123456");
+        expect(otpClient.verifyOtpRequest).toHaveBeenCalledWith(
+          "agent.karan@gmail.com",
+          "123456",
+          { subAdminId: activeSubAdmin.id }
+        );
       });
     });
 

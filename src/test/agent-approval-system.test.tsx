@@ -225,7 +225,11 @@ describe("Agent Registration & Approval Workflow – Strict OTP Verification", (
 
     // Verification fails
     await waitFor(() => {
-      expect(verifySpy).toHaveBeenCalledWith("suresh@kendra.org", "000000");
+      expect(verifySpy).toHaveBeenCalledWith(
+        "suresh@kendra.org",
+        "000000",
+        expect.objectContaining({ subAdminId: expect.any(String) })
+      );
     });
 
     expect(await screen.findByText("Incorrect OTP. 4 attempts remaining.")).toBeInTheDocument();

@@ -31,7 +31,12 @@ import {
 } from "@/components/ui/input-otp";
 import { AuthLayout } from "@/components/AuthLayout";
 import { STATES } from "@/lib/constants";
-import { sendOtpRequest, verifyOtpRequest, notifyAdminApprovalRequest } from "@/lib/otp-client";
+import {
+  sendOtpRequest,
+  verifyOtpRequest,
+  notifyAdminApprovalRequest,
+  initiateAgentRegistrationOtp,
+} from "@/lib/otp-client";
 import { useActiveSubAdmins } from "@/hooks/use-agent-data";
 
 export default Register;
@@ -273,6 +278,41 @@ function Register() {
         // ignore
       }
 
+      // 1. Unified single-OTP registration via Supabase Edge Function (creates unverified user WITHOUT Supabase GoTrue confirmation email + sends 1 Resend OTP)
+      const unifiedRes = await initiateAgentRegistrationOtp({
+        email,
+        name,
+        password: f.password,
+        mobile: f.mobile.trim(),
+        subAdminId: targetSubAdminId,
+        agencyName: f.agencyName?.trim() || `${name}'s Agency`,
+        address: f.address?.trim() || `${f.district.trim()}, ${f.state}`,
+        state: f.state,
+        district: f.district.trim(),
+      });
+
+      if (unifiedRes.handledAuthCreation) {
+        if (!unifiedRes.success) {
+          setErrorMessage(unifiedRes.message || "Failed to send verification code.");
+          toast.error(unifiedRes.message || "Failed to send verification code.");
+          setBusy(false);
+          isSubmittingRef.current = false;
+          return;
+        }
+
+        // Lock assigned Sub-Admin once registration is submitted
+        setSubmittedSubAdminId(targetSubAdminId);
+
+        toast.success(`Verification code sent to ${email}`);
+        setCooldown(unifiedRes.cooldownSeconds ?? 60);
+        setExpiresIn(unifiedRes.expiresInSeconds ?? 300);
+        setOtp("");
+        setErrorMessage(null);
+        setStep("otp");
+        return;
+      }
+
+      // Fallback path when Edge Function is unavailable (e.g. unit test mocks)
       // 1. Create the user using Supabase Auth's signUp method with email and password
       const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
         email,
@@ -470,8 +510,12 @@ function Register() {
     const email = f.email.trim().toLowerCase();
 
     try {
+      const targetSubAdminId = submittedSubAdminId || f.subAdminId;
+
       // 1. Verify OTP with server endpoint (single OTP generation and delivery mechanism)
-      const verifyRes = await verifyOtpRequest(email, otp);
+      const verifyRes = await verifyOtpRequest(email, otp, {
+        ...(targetSubAdminId ? { subAdminId: targetSubAdminId } : {}),
+      });
 
       if (!verifyRes.success) {
         setErrorMessage(verifyRes.message);
@@ -482,7 +526,6 @@ function Register() {
       }
 
       // Verify selected Sub-Admin exists and is active before creating the approval request
-      const targetSubAdminId = submittedSubAdminId || f.subAdminId;
       let subAdminCheck: any = null;
       if (targetSubAdminId) {
         const { data: sap } = await supabase
@@ -516,6 +559,41 @@ function Register() {
         setStep("form");
         setVerifying(false);
         isVerifyingRef.current = false;
+        return;
+      }
+
+      // If unified Edge Function verified OTP & confirmed Supabase email server-side,
+      // sign in with password immediately (no confirmation link or duplicate verifyOtp call needed)
+      if (verifyRes.handledVerification) {
+        let confirmedUserId = verifyRes.userId || null;
+        let signInErrMsg: string | null = null;
+
+        try {
+          const signInRes = await supabase.auth.signInWithPassword({
+            email,
+            password: f.password,
+          });
+          if (signInRes.data?.user) {
+            confirmedUserId = signInRes.data.user.id;
+          } else if (signInRes.error) {
+            signInErrMsg = signInRes.error.message;
+          }
+        } catch (err: any) {
+          signInErrMsg = err?.message || null;
+        }
+
+        if (!confirmedUserId && signInErrMsg) {
+          setErrorMessage(signInErrMsg);
+          toast.error(signInErrMsg);
+          setVerifying(false);
+          isVerifyingRef.current = false;
+          return;
+        }
+
+        const verifiedSuccessMsg =
+          `Your email has been verified successfully. Your registration request has been routed to ${subAdminCheck.organization_name} for review and approval.`;
+        toast.success(verifiedSuccessMsg);
+        setStep("success");
         return;
       }
 
@@ -847,7 +925,7 @@ function Register() {
                 </InputOTPGroup>
               </InputOTP>
               <p className="text-center text-xs text-muted-foreground max-w-xs">
-                Enter the 6-digit code sent to your email. If your email contains a confirmation link, you can also click it to verify.
+                Enter the 6-digit verification code sent to your email.
               </p>
             </div>
 
